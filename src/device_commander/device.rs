@@ -1,0 +1,61 @@
+use std::time::Duration;
+
+//use super::BUFFER_SIZE;
+
+pub enum Error {
+    PortNotInitialized,
+    FailedToOpenPort,
+    FailedToReceiveData,
+    FailedToSendData,
+    FailedToAccessPort,
+}
+
+use crate::dmc_is;
+
+#[derive(Debug)]
+pub struct Device {
+    port: Box<dyn serialport::SerialPort>,
+}
+
+impl Device {
+    // Methods for DeviceInterface
+    pub fn new(port_name: &str, baud_rate: u32, timeout: u64) -> Result<Self, Error> {
+        if let Ok(port) = serialport::new(port_name, baud_rate)
+            .timeout(Duration::from_millis(timeout)) // Read timeout
+            .open()
+        {
+            Ok(Device { port: port })
+        } else {
+            Err(Error::FailedToOpenPort)
+        }
+    }
+
+    pub fn send(&mut self, command: &str) -> Result<(), Error> {
+        match self.port.write_all(command.as_bytes()) {
+            Ok(_) => Ok(()),
+            Err(_) => Err(Error::FailedToSendData),
+        }
+    }
+
+    pub fn is_incoming(&mut self) -> Result<bool, Error> {
+        if let Ok(waiting) = self.port.bytes_to_read() {
+            Ok(waiting > 0)
+        } else {
+            Err(Error::FailedToAccessPort)
+        }
+    }
+
+    pub fn receive(&mut self) -> Result<Vec<u8>, Error> {
+        if let Ok(waiting) = self.port.bytes_to_read() {
+            let waiting = waiting as usize;
+            let mut data = vec![0; waiting];
+            if let Ok(_) = self.port.read_exact(&mut data) {
+                Ok(data)
+            } else {
+                Err(Error::FailedToReceiveData)
+            }
+        } else {
+            Err(Error::FailedToAccessPort)
+        }
+    }
+}

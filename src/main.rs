@@ -5,7 +5,6 @@ use std::{
 
 use color_eyre::Result;
 use crossterm::event::{self, Event, KeyCode, KeyEventKind};
-//use itertools::Itertools;
 use ratatui::{
     DefaultTerminal,
     Frame, //
@@ -18,23 +17,43 @@ use ratatui::{
 use tui_input::Input;
 use tui_input::backend::crossterm::EventHandler;
 
-/// The main application which holds the state and logic of the application.
+mod device_commander;
+mod dmc_is;
+
+/// The state of the UI component of the application and interfacing
+/// data structures
 #[derive(Debug, Default)]
 struct App<'a> {
     /// Is the application running?
     running: bool,
     /// Buffer holding the current command
-    command_buffer: Input,
-    /// Current processed command
-    current_command: String,
-    /// History of previous commands held in a single string to speed up rendering
-    command_cache: Vec<Line<'a>>,
-    /// History of previous commands held in a vector for future logging
-    command_history: Vec<String>,
+    cmd_buffer: Input,
+    // /// Current processed command (is it really needed?)
+    // current_command: String,
+    /// History of previous commands in a single string to speed up rendering
+    cmd_cache: Vec<Line<'a>>,
+    /// History of previous commands held in a vector for logging
+    cmd_history: Vec<String>,
     /// The content of the output window as a single string
-    messages_cache: Vec<Line<'a>>,
-    /// History of previous messages held in a vector for future logging
-    messages_history: Vec<String>,
+    msgs_cache: Vec<Line<'a>>,
+    /// History of previous messages held in a vector for logging
+    msgs_history: Vec<String>,
+    /// Device commander instance
+    device: device_commander::DeviceCommander,
+    /// Flag indicating whether to listen for incoming messages
+    to_listen: bool,
+}
+
+enum Status {
+    Rx,
+    Tx,
+    Log,
+    Err,
+}
+
+enum Channel {
+    CMD,
+    MSG(Status),
 }
 
 fn main() -> color_eyre::Result<()> {
@@ -64,9 +83,15 @@ impl<'a> App<'a> {
                     }
                     match key.code {
                         KeyCode::Esc => self.quit(),
-                        KeyCode::Enter => self.process_command(),
+                        KeyCode::Enter => {
+                            // self.send_channel(
+                            //     Channel::MSG(Status::Log),
+                            //     String::from(self.cmd_buffer.value()),
+                            // );
+                            self.process_command();
+                        }
                         _ => {
-                            self.command_buffer.handle_event(&event);
+                            self.cmd_buffer.handle_event(&event);
                         }
                     }
                 }
@@ -81,7 +106,6 @@ impl<'a> App<'a> {
     }
 
     /// Renders the user interface.
-    ///
     fn render(&mut self, frame: &mut Frame) {
         let title = Text::from(" Diceps Control Panel ").green();
 
@@ -115,34 +139,34 @@ impl<'a> App<'a> {
     }
 
     fn render_control(&self, frame: &mut Frame, area: Rect) {
-        let comm_instructions = Line::from(vec![
+        let comm_help = Line::from(vec![
             " Help: ".into(),
             "'help'".blue().bold(),
             ", ".into(),
             "'?'".blue().bold(),
             " Quit: ".into(),
             "<Esc>".blue().bold(),
+            ", ".into(),
+            "'exit'".blue().bold(),
         ]);
-        // let text = "Enter instructions for Diceps\n\
-        //     For help type 'help' or '?'\n";
 
         let width = area.width.max(3) - 3; // borders and cursor
-        let scroll = self.command_buffer.visual_scroll(width as usize);
+        let scroll = self.cmd_buffer.visual_scroll(width as usize);
         let style = Style::default().fg(Color::White);
 
-        let input = Paragraph::new(self.command_buffer.value())
+        let input = Paragraph::new(self.cmd_buffer.value())
             .style(style)
             .scroll((0, scroll as u16))
             .block(
                 Block::bordered()
                     .light_blue()
                     .title(" Enter instruction ".blue())
-                    .title_bottom(comm_instructions),
+                    .title_bottom(comm_help),
             );
         frame.render_widget(input, area);
         // ratatui hides the cursor, so it should be explicitly shown
         // in the input widget
-        let x = self.command_buffer.visual_cursor().max(scroll) - scroll + 1;
+        let x = self.cmd_buffer.visual_cursor().max(scroll) - scroll + 1;
         frame.set_cursor_position((area.x + x as u16, area.y + 1));
     }
 
@@ -152,7 +176,7 @@ impl<'a> App<'a> {
         // let scroll = self.command_buffer.visual_scroll(width as usize);
         let style = Style::default().fg(Color::White);
 
-        let input = Paragraph::new(self.command_cache.clone())
+        let input = Paragraph::new(self.cmd_cache.clone())
             .style(style)
             //.scroll((0, scroll as u16))
             .block(
@@ -169,7 +193,7 @@ impl<'a> App<'a> {
         // let scroll = self.command_buffer.visual_scroll(width as usize);
         let style = Style::default().fg(Color::White);
         frame.render_widget(
-            Paragraph::new(self.messages_cache.clone())
+            Paragraph::new(self.msgs_cache.clone())
                 .style(style)
                 //.scroll((0, scroll as u16))
                 .block(
@@ -188,40 +212,154 @@ impl<'a> App<'a> {
     }
 
     fn on_tick(&mut self) {
-        // some recurring task
-        //todo!()
+        if !self.to_listen {
+            return;
+        }
+        match self.device.is_incoming() {
+            Ok(incoming) => {
+                if incoming {
+                    match self.device.receive() {
+                        Ok(data) => {
+                            self.send_channel(Channel::MSG(Status::Rx), data.1);
+                            return;
+                        }
+                        Err(err) => {
+                            self.send_channel(Channel::MSG(Status::Err), err);
+                            self.to_listen = false;
+                            return;
+                        }
+                    }
+                }
+            }
+            Err(err) => {
+                self.send_channel(Channel::MSG(Status::Err), err);
+                self.to_listen = false;
+            }
+        }
+    }
+
+    fn send_channel(&mut self, channel: Channel, msg: String) {
+        if msg.len() == 0 {
+            return;
+        }
+        match channel {
+            Channel::CMD => {
+                self.cmd_cache.push(Line::from(vec![
+                    Span::styled("LOG: ", Style::new().fg(Color::Green)),
+                    Span::raw(msg.clone()),
+                ]));
+            }
+            Channel::MSG(status) => match status {
+                Status::Rx => {
+                    self.msgs_cache.push(Line::from(vec![
+                        Span::styled("RX: ", Style::new().fg(Color::Yellow)),
+                        Span::raw(msg.clone()),
+                    ]));
+                }
+                Status::Tx => {
+                    self.msgs_cache.push(Line::from(vec![
+                        Span::styled("TX: ", Style::new().fg(Color::Magenta)),
+                        Span::raw(msg.clone()),
+                    ]));
+                }
+                Status::Log => {
+                    self.msgs_cache.push(Line::from(vec![
+                        Span::styled("LOG: ", Style::new().fg(Color::Green)),
+                        Span::raw(msg.clone()),
+                    ]));
+                }
+                Status::Err => {
+                    self.msgs_cache.push(Line::from(vec![
+                        Span::styled("ERR: ", Style::new().fg(Color::Red)),
+                        Span::raw(msg.clone()),
+                    ]));
+                }
+            },
+        }
     }
 
     fn process_command(&mut self) {
-        self.current_command = self.command_buffer.value_and_reset();
+        let current_cmd = self.cmd_buffer.value_and_reset();
 
-        // save the command to history for logging
-        self.command_history.push(self.current_command.clone());
+        self.cmd_history.push(current_cmd.clone());
+        self.send_channel(Channel::CMD, current_cmd.clone());
 
-        // append the command to the content of the history window
-        self.command_cache.push(Line::from(vec![
-            Span::styled("CMD: ", Style::new().fg(Color::Green)),
-            Span::raw(self.current_command.clone()),
-        ]));
+        let status = self.process_cmd(&current_cmd);
+        match status {
+            Ok((tx_string, rx_string, log_string)) => {
+                // add the command to the messages windows for context
+                self.send_channel(Channel::MSG(Status::Tx), tx_string);
+                self.send_channel(Channel::MSG(Status::Rx), rx_string);
+                self.send_channel(Channel::MSG(Status::Log), log_string);
+            }
+            Err(err) => {
+                self.send_channel(Channel::MSG(Status::Err), err);
+            }
+        }
+    }
 
-        // add the command to the messages windows for context
-        // the keyword TX signifies data transmitted to the device
-        self.messages_cache.push(Line::from(vec![
-            Span::styled("TX: ", Style::new().fg(Color::Blue)),
-            Span::raw(self.current_command.clone()),
-        ]));
+    /// Process the command
+    /// process_cmd(cmd) -> Result<(TX_String, RX_String, LOG_String), String>
+    pub fn process_cmd(&mut self, command: &String) -> Result<(String, String, String), String> {
+        if command.len() == 0 {
+            return Err("Command cannot be empty".to_string());
+        }
+        let tokens: Vec<&str> = command.split_whitespace().collect();
+        match tokens[0].to_ascii_uppercase().as_str() {
+            "INIT" => return self.cmd_init(&tokens[1..]),
+            "LISTEN" => return self.cmd_listen(&tokens[1..]),
+            "STOP" => return self.cmd_stop(&tokens[1..]),
+            "SEND" => return self.cmd_send(&tokens[1..]),
+            "IDENTIFY" => return self.cmd_identify(&tokens[1..]),
+            "WAIT" => return self.cmd_wait(&tokens[1..]),
+            "DATA" => return self.cmd_data(&tokens[1..]),
+            _ => Err(format!("Unknown command: {}", tokens[0])),
+        }
+    }
 
-        // mocking response
-        let response = String::from("Sample text for the response ");
+    fn cmd_init(&mut self, toks: &[&str]) -> std::result::Result<(String, String, String), String> {
+        if toks.len() % 2 != 0 {
+            return Err("Invalid number of arguments for INIT".to_string());
+        }
+        return self.device.process_init(toks);
+    }
 
-        // save the response to messages history for logging
-        self.messages_history.push(response.clone());
+    fn cmd_listen(&mut self, _: &[&str]) -> std::result::Result<(String, String, String), String> {
+        self.to_listen = true;
+        Ok(("".to_string(), "".to_string(), "Receiving...".to_string()))
+    }
 
-        // add the response to the messages windows
-        // the keyword RX signifies data received from the device
-        self.messages_cache.push(Line::from(vec![
-            Span::styled("RX: ", Style::new().fg(Color::Green)),
-            Span::raw(response),
-        ]));
+    fn cmd_stop(&mut self, _: &[&str]) -> std::result::Result<(String, String, String), String> {
+        self.to_listen = false;
+        Ok(("STOP".to_string(), "".to_string(), "".to_string()))
+    }
+
+    fn cmd_send(&mut self, toks: &[&str]) -> std::result::Result<(String, String, String), String> {
+        if toks.is_empty() {
+            return Err("No SEND data provided".to_string());
+        }
+        let tx_string = toks.join(" ");
+        if let Err(err) = self.device.send(&tx_string) {
+            return Err(err);
+        }
+        Ok((tx_string, "".to_string(), "".to_string()))
+    }
+
+    fn cmd_identify(
+        &mut self,
+        _: &[&str],
+    ) -> std::result::Result<(String, String, String), String> {
+        match self.device.process_identify() {
+            Ok((cmd, name, _)) => Ok((cmd, name, "".to_string())),
+            Err(err) => Err(err),
+        }
+    }
+
+    fn cmd_wait(&self, _: &[&str]) -> std::result::Result<(String, String, String), String> {
+        todo!()
+    }
+
+    fn cmd_data(&self, _: &[&str]) -> std::result::Result<(String, String, String), String> {
+        todo!()
     }
 }

@@ -1,12 +1,14 @@
-# comm-mockup
+# comm-serial
 
-The playground for developing the interface component of [Diceps].
+TUI for communications through the serial port.
 
 ## Implementation
 
-The TUI engine is [Ratatui].
+### TUI
 
-[Ratatui website](https://ratatui.rs)
+The TUI engine is [Ratatui]. Inputs are handled by [tui-input]
+
+[Ratatui]: https://ratatui.rs
 
 [Ratatui github repository](https://github.com/ratatui/ratatui/tree/main)
 
@@ -14,14 +16,11 @@ The TUI engine is [Ratatui].
 
 [Ratatui crate](https://crates.io/crates/ratatui/)
 
-Inputs are handled by [tui-input]
+[tui-input]: https://crates.io/crates/tui-input
 
 [tui-input github repository](https://github.com/sayanarijit/tui-input/tree/main)
 
 [tui-input on docs.rs](https://docs.rs/tui-input/latest/tui_input/index.html)
-
-[tui-input crate](https://crates.io/crates/tui-input)
-
 
 ## License
 
