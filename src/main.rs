@@ -5,6 +5,7 @@ use std::{
 
 use color_eyre::Result;
 use crossterm::event::{self, Event, KeyCode, KeyEventKind};
+use device_commander::DeviceCommander;
 use ratatui::{
     DefaultTerminal,
     Frame, //
@@ -14,57 +15,153 @@ use ratatui::{
     widgets::{Block, Paragraph},
 };
 
+//use serialport::new;
 use tui_input::Input;
 use tui_input::backend::crossterm::EventHandler;
 
 mod device_commander;
 mod dmc_is;
 
+/// TUI caches to speed up rendering
+//#[derive(Debug)]
+struct OutPannel<'a> {
+    content: Vec<Line<'a>>,
+}
+
+/// Exchange packet
+pub struct Message {
+    tx: String,
+    rx: String,
+    log: String,
+    err: String,
+}
+
+impl Message {
+    pub fn new() -> Self {
+        Message {
+            tx: "".to_string(),
+            rx: "".to_string(),
+            log: "".to_string(),
+            err: "".to_string(),
+        }
+    }
+
+    pub fn from_tx(ext: String) -> Self {
+        let mut msg = Self::new();
+        msg.tx = ext;
+        msg
+    }
+    pub fn from_rx(ext: String) -> Self {
+        let mut msg = Self::new();
+        msg.rx = ext;
+        msg
+    }
+    pub fn from_log(ext: String) -> Self {
+        let mut msg = Self::new();
+        msg.log = ext;
+        msg
+    }
+    pub fn from_err(ext: String) -> Self {
+        let mut msg = Self::new();
+        msg.err = ext;
+        msg
+    }
+}
+
+impl<'a> OutPannel<'a> {
+    pub fn new() -> Self {
+        Self {
+            content: vec![Line::raw("".to_string())],
+        }
+    }
+
+    pub fn register_tx(&mut self, msg: String) {
+        if msg.len() != 0 {
+            self.content.push(Line::from(vec![
+                Span::styled("TX: ", Style::new().fg(Color::Magenta)),
+                Span::raw(msg.clone()),
+            ]));
+        }
+    }
+
+    pub fn register_rx(&mut self, msg: String) {
+        if msg.len() != 0 {
+            self.content.push(Line::from(vec![
+                Span::styled("RX: ", Style::new().fg(Color::Yellow)),
+                Span::raw(msg.clone()),
+            ]));
+        }
+    }
+
+    pub fn register_log(&mut self, msg: String) {
+        if msg.len() != 0 {
+            self.content.push(Line::from(vec![
+                Span::styled("LOG: ", Style::new().fg(Color::Green)),
+                Span::raw(msg.clone()),
+            ]));
+        }
+    }
+
+    pub fn register_err(&mut self, msg: String) {
+        if msg.len() != 0 {
+            self.content.push(Line::from(vec![
+                Span::styled("ERR: ", Style::new().fg(Color::Red)),
+                Span::raw(msg.clone()),
+            ]));
+        }
+    }
+
+    pub fn register_msg(&mut self, msg: &Message) {
+        self.register_tx(msg.tx.clone());
+        self.register_rx(msg.rx.clone());
+        self.register_log(msg.log.clone());
+        self.register_err(msg.err.clone());
+    }
+}
+
 /// The state of the UI component of the application and interfacing
 /// data structures
-#[derive(Debug, Default)]
+//#[derive(Default)]
 struct App<'a> {
-    /// Is the application running?
+    /// Run/Quit flag
     running: bool,
     /// Buffer holding the current command
     cmd_buffer: Input,
-    // /// Current processed command (is it really needed?)
-    // current_command: String,
-    /// History of previous commands in a single string to speed up rendering
-    cmd_cache: Vec<Line<'a>>,
-    /// History of previous commands held in a vector for logging
+    /// History of commands and messages in a vector for logging
     cmd_history: Vec<String>,
-    /// The content of the output window as a single string
-    msgs_cache: Vec<Line<'a>>,
-    /// History of previous messages held in a vector for logging
     msgs_history: Vec<String>,
     /// Device commander instance
     device: device_commander::DeviceCommander,
     /// Flag indicating whether to listen for incoming messages
     to_listen: bool,
-}
-
-enum Status {
-    Rx,
-    Tx,
-    Log,
-    Err,
-}
-
-enum Channel {
-    CMD,
-    MSG(Status),
+    /// TUI pannels content
+    cmd_pannel: OutPannel<'a>,
+    msg_pannel: OutPannel<'a>,
 }
 
 fn main() -> color_eyre::Result<()> {
     color_eyre::install()?;
     let mut terminal = ratatui::init();
-    let result = App::default().run(&mut terminal);
+    let app = App::new();
+    let result = app.run(&mut terminal);
     ratatui::restore();
     result
 }
 
 impl<'a> App<'a> {
+    pub fn new() -> Self {
+        App {
+            running: true,
+            cmd_buffer: Input::default(),
+            cmd_history: vec!["".to_string()],
+            msgs_history: vec!["".to_string()],
+            device: DeviceCommander::new(),
+            to_listen: false,
+            cmd_pannel: OutPannel::new(),
+            msg_pannel: OutPannel::new(),
+        }
+    }
+
     /// Application's main loop.
     pub fn run(mut self, terminal: &mut DefaultTerminal) -> Result<()> {
         self.running = true;
@@ -84,10 +181,6 @@ impl<'a> App<'a> {
                     match key.code {
                         KeyCode::Esc => self.quit(),
                         KeyCode::Enter => {
-                            // self.send_channel(
-                            //     Channel::MSG(Status::Log),
-                            //     String::from(self.cmd_buffer.value()),
-                            // );
                             self.process_command();
                         }
                         _ => {
@@ -176,7 +269,7 @@ impl<'a> App<'a> {
         // let scroll = self.command_buffer.visual_scroll(width as usize);
         let style = Style::default().fg(Color::White);
 
-        let input = Paragraph::new(self.cmd_cache.clone())
+        let input = Paragraph::new(self.cmd_pannel.content.clone())
             .style(style)
             //.scroll((0, scroll as u16))
             .block(
@@ -192,14 +285,25 @@ impl<'a> App<'a> {
         // let width = area.width.max(3) - 3;
         // let scroll = self.command_buffer.visual_scroll(width as usize);
         let style = Style::default().fg(Color::White);
+
+        let device = format!(" Device: {} ", self.device.get_id());
+        let state = if self.to_listen {
+            "Listen".to_string()
+        } else {
+            "Idle".to_string()
+        };
+        let state = format!(" Status: {} ", state);
+        let status_title = Line::from(format!("{}{}", device, state));
+
         frame.render_widget(
-            Paragraph::new(self.msgs_cache.clone())
+            Paragraph::new(self.msg_pannel.content.clone())
                 .style(style)
                 //.scroll((0, scroll as u16))
                 .block(
                     Block::bordered()
                         .light_yellow()
-                        .title(" Response ".yellow()),
+                        .title(" Response ".yellow())
+                        .title_bottom(status_title),
                 ),
             area,
         );
@@ -219,12 +323,12 @@ impl<'a> App<'a> {
             Ok(incoming) => {
                 if incoming {
                     match self.device.receive() {
-                        Ok(data) => {
-                            self.send_channel(Channel::MSG(Status::Rx), data.1);
+                        Ok(msg) => {
+                            self.msg_pannel.register_msg(&msg);
                             return;
                         }
                         Err(err) => {
-                            self.send_channel(Channel::MSG(Status::Err), err);
+                            self.msg_pannel.register_err(err);
                             self.to_listen = false;
                             return;
                         }
@@ -232,49 +336,9 @@ impl<'a> App<'a> {
                 }
             }
             Err(err) => {
-                self.send_channel(Channel::MSG(Status::Err), err);
+                self.msg_pannel.register_err(err);
                 self.to_listen = false;
             }
-        }
-    }
-
-    fn send_channel(&mut self, channel: Channel, msg: String) {
-        if msg.len() == 0 {
-            return;
-        }
-        match channel {
-            Channel::CMD => {
-                self.cmd_cache.push(Line::from(vec![
-                    Span::styled("LOG: ", Style::new().fg(Color::Green)),
-                    Span::raw(msg.clone()),
-                ]));
-            }
-            Channel::MSG(status) => match status {
-                Status::Rx => {
-                    self.msgs_cache.push(Line::from(vec![
-                        Span::styled("RX: ", Style::new().fg(Color::Yellow)),
-                        Span::raw(msg.clone()),
-                    ]));
-                }
-                Status::Tx => {
-                    self.msgs_cache.push(Line::from(vec![
-                        Span::styled("TX: ", Style::new().fg(Color::Magenta)),
-                        Span::raw(msg.clone()),
-                    ]));
-                }
-                Status::Log => {
-                    self.msgs_cache.push(Line::from(vec![
-                        Span::styled("LOG: ", Style::new().fg(Color::Green)),
-                        Span::raw(msg.clone()),
-                    ]));
-                }
-                Status::Err => {
-                    self.msgs_cache.push(Line::from(vec![
-                        Span::styled("ERR: ", Style::new().fg(Color::Red)),
-                        Span::raw(msg.clone()),
-                    ]));
-                }
-            },
         }
     }
 
@@ -282,59 +346,57 @@ impl<'a> App<'a> {
         let current_cmd = self.cmd_buffer.value_and_reset();
 
         self.cmd_history.push(current_cmd.clone());
-        self.send_channel(Channel::CMD, current_cmd.clone());
+        self.cmd_pannel.register_log(current_cmd.clone());
 
         let status = self.process_cmd(&current_cmd);
         match status {
-            Ok((tx_string, rx_string, log_string)) => {
-                // add the command to the messages windows for context
-                self.send_channel(Channel::MSG(Status::Tx), tx_string);
-                self.send_channel(Channel::MSG(Status::Rx), rx_string);
-                self.send_channel(Channel::MSG(Status::Log), log_string);
+            Ok(msg) => {
+                self.msg_pannel.register_msg(&msg);
             }
             Err(err) => {
-                self.send_channel(Channel::MSG(Status::Err), err);
+                self.msg_pannel.register_err(err);
             }
         }
     }
 
     /// Process the command
     /// process_cmd(cmd) -> Result<(TX_String, RX_String, LOG_String), String>
-    pub fn process_cmd(&mut self, command: &String) -> Result<(String, String, String), String> {
+    pub fn process_cmd(&mut self, command: &String) -> Result<Message, String> {
         if command.len() == 0 {
             return Err("Command cannot be empty".to_string());
         }
         let tokens: Vec<&str> = command.split_whitespace().collect();
         match tokens[0].to_ascii_uppercase().as_str() {
             "INIT" => return self.cmd_init(&tokens[1..]),
-            "LISTEN" => return self.cmd_listen(&tokens[1..]),
+            "LISTEN" => return self.cmd_listen(),
             "STOP" => return self.cmd_stop(&tokens[1..]),
             "SEND" => return self.cmd_send(&tokens[1..]),
-            "IDENTIFY" => return self.cmd_identify(&tokens[1..]),
+            "IDENTIFY" => return self.cmd_identify(),
             "WAIT" => return self.cmd_wait(&tokens[1..]),
             "DATA" => return self.cmd_data(&tokens[1..]),
+            "FINISH" => return self.cmd_finish(),
             _ => Err(format!("Unknown command: {}", tokens[0])),
         }
     }
 
-    fn cmd_init(&mut self, toks: &[&str]) -> std::result::Result<(String, String, String), String> {
+    fn cmd_init(&mut self, toks: &[&str]) -> std::result::Result<Message, String> {
         if toks.len() % 2 != 0 {
             return Err("Invalid number of arguments for INIT".to_string());
         }
         return self.device.process_init(toks);
     }
 
-    fn cmd_listen(&mut self, _: &[&str]) -> std::result::Result<(String, String, String), String> {
+    fn cmd_listen(&mut self) -> std::result::Result<Message, String> {
         self.to_listen = true;
-        Ok(("".to_string(), "".to_string(), "Receiving...".to_string()))
+        Ok(Message::from_log("Receiving...".to_string()))
     }
 
-    fn cmd_stop(&mut self, _: &[&str]) -> std::result::Result<(String, String, String), String> {
+    fn cmd_stop(&mut self, _: &[&str]) -> std::result::Result<Message, String> {
         self.to_listen = false;
-        Ok(("STOP".to_string(), "".to_string(), "".to_string()))
+        Ok(Message::from_tx("STOP".to_string()))
     }
 
-    fn cmd_send(&mut self, toks: &[&str]) -> std::result::Result<(String, String, String), String> {
+    fn cmd_send(&mut self, toks: &[&str]) -> std::result::Result<Message, String> {
         if toks.is_empty() {
             return Err("No SEND data provided".to_string());
         }
@@ -342,24 +404,31 @@ impl<'a> App<'a> {
         if let Err(err) = self.device.send(&tx_string) {
             return Err(err);
         }
-        Ok((tx_string, "".to_string(), "".to_string()))
+        Ok(Message::from_tx(tx_string))
     }
 
-    fn cmd_identify(
-        &mut self,
-        _: &[&str],
-    ) -> std::result::Result<(String, String, String), String> {
+    fn cmd_identify(&mut self) -> std::result::Result<Message, String> {
         match self.device.process_identify() {
-            Ok((cmd, name, _)) => Ok((cmd, name, "".to_string())),
+            Ok(msg) =>
+            // let mut msg = Message::default();
+            // msg.tx = cmd;
+            // msg.rx = name;
+            {
+                Ok(msg)
+            }
             Err(err) => Err(err),
         }
     }
 
-    fn cmd_wait(&self, _: &[&str]) -> std::result::Result<(String, String, String), String> {
+    fn cmd_finish(&mut self) -> std::result::Result<Message, String> {
+        return self.device.process_finish();
+    }
+
+    fn cmd_wait(&self, _: &[&str]) -> std::result::Result<Message, String> {
         todo!()
     }
 
-    fn cmd_data(&self, _: &[&str]) -> std::result::Result<(String, String, String), String> {
+    fn cmd_data(&self, _: &[&str]) -> std::result::Result<Message, String> {
         todo!()
     }
 }

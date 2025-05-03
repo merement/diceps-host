@@ -10,7 +10,9 @@ pub enum Error {
     FailedToAccessPort,
 }
 
-use crate::dmc_is;
+use serialport::ClearBuffer;
+
+use super::PortParameters;
 
 #[derive(Debug)]
 pub struct Device {
@@ -19,15 +21,19 @@ pub struct Device {
 
 impl Device {
     // Methods for DeviceInterface
-    pub fn new(port_name: &str, baud_rate: u32, timeout: u64) -> Result<Self, Error> {
-        if let Ok(port) = serialport::new(port_name, baud_rate)
-            .timeout(Duration::from_millis(timeout)) // Read timeout
+    pub fn new(parameters: &PortParameters) -> Result<Self, Error> {
+        if let Ok(port) = serialport::new(&parameters.port, parameters.baudrate)
+            .timeout(Duration::from_millis(parameters.timeout)) // Read timeout
             .open()
         {
-            Ok(Device { port: port })
+            Ok(Device { port })
         } else {
             Err(Error::FailedToOpenPort)
         }
+    }
+
+    pub fn clear_input(&mut self) {
+        self.port.clear(ClearBuffer::Input).unwrap();
     }
 
     pub fn send(&mut self, command: &str) -> Result<(), Error> {

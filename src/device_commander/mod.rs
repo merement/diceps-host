@@ -5,15 +5,21 @@ pub const DEFAULT_BAUDRATE: u32 = 115200;
 pub const DEFAULT_TIMEOUT: u64 = 100; // Read timeout
 
 mod device;
+use crate::Message;
 use crate::dmc_is;
 
 #[derive(Debug, Default)]
-pub struct DeviceCommander {
-    // Fields and methods for DeviceCommander
+struct PortParameters {
     port: String,
     timeout: u64,
     baudrate: u32,
+}
+
+#[derive(Debug, Default)]
+pub struct DeviceCommander {
+    parameters: PortParameters,
     instance: Option<device::Device>,
+    id: String,
 }
 
 impl device::Error {
@@ -29,14 +35,20 @@ impl device::Error {
 }
 
 impl DeviceCommander {
-    // Methods for DeviceCommander
     pub fn new() -> Self {
         DeviceCommander {
-            port: DEFAULT_PORT.to_string(),
-            timeout: DEFAULT_TIMEOUT,
-            baudrate: DEFAULT_BAUDRATE,
+            parameters: PortParameters {
+                port: DEFAULT_PORT.to_string(),
+                timeout: DEFAULT_TIMEOUT,
+                baudrate: DEFAULT_BAUDRATE,
+            },
             instance: None,
+            id: "".to_string(),
         }
+    }
+
+    pub fn get_id(&self) -> &str {
+        if self.id.len() > 0 { &self.id } else { "**** " }
     }
 
     pub fn is_incoming(&mut self) -> Result<bool, String> {
@@ -49,14 +61,10 @@ impl DeviceCommander {
         }
     }
 
-    pub fn receive(&mut self) -> Result<(String, String, String), String> {
+    pub fn receive(&mut self) -> Result<Message, String> {
         match self.instance {
             Some(ref mut instance) => match instance.receive() {
-                Ok(data) => Ok((
-                    "".to_string(),
-                    String::from_utf8(data).unwrap(),
-                    "".to_string(),
-                )),
+                Ok(data) => Ok(Message::from_rx(String::from_utf8(data).unwrap())),
                 Err(err) => Err(err.to_string()),
             },
             None => Err(device::Error::PortNotInitialized.to_string()),
@@ -73,9 +81,29 @@ impl DeviceCommander {
         }
     }
 
-    pub fn process_identify(&mut self) -> std::result::Result<(String, String, String), String> {
+    pub fn process_identify(&mut self) -> std::result::Result<Message, String> {
         match self.instance {
-            Some(ref mut instance) => match instance.send(&dmc_is::IS::Identity.to_string()) {
+            Some(ref mut instance) => {
+                instance.clear_input();
+                match instance.send(&dmc_is::IS::Identity.to_string()) {
+                    Ok(_) => {}
+                    Err(err) => return Err(err.to_string()),
+                }
+            }
+            None => return Err(device::Error::PortNotInitialized.to_string()),
+        }
+        match self.receive() {
+            Err(err) => Err(err),
+            Ok(mut msg) => {
+                msg.tx = dmc_is::IS::Identity.to_string();
+                Ok(msg)
+            }
+        }
+    }
+
+    pub fn process_finish(&mut self) -> std::result::Result<Message, String> {
+        match self.instance {
+            Some(ref mut instance) => match instance.send(&dmc_is::IS::Finish.to_string()) {
                 Ok(_) => {}
                 Err(err) => return Err(err.to_string()),
             },
@@ -83,11 +111,14 @@ impl DeviceCommander {
         }
         match self.receive() {
             Err(err) => Err(err),
-            Ok((_, data, _)) => Ok((dmc_is::IS::Identity.to_string(), data, "".to_string())),
+            Ok(mut msg) => {
+                msg.tx = dmc_is::IS::Finish.to_string();
+                Ok(msg)
+            }
         }
     }
 
-    pub fn process_init(&mut self, tokens: &[&str]) -> Result<(String, String, String), String> {
+    pub fn process_init(&mut self, tokens: &[&str]) -> Result<Message, String> {
         let (port, baudrate, timeout) = {
             if tokens.len() == 0 {
                 (DEFAULT_PORT.to_string(), DEFAULT_BAUDRATE, DEFAULT_TIMEOUT)
@@ -96,20 +127,21 @@ impl DeviceCommander {
             }
         };
 
-        self.port = port;
-        self.baudrate = baudrate;
-        self.timeout = timeout;
+        self.parameters = PortParameters {
+            port,
+            baudrate,
+            timeout,
+        };
 
-        if let Ok(instance) = device::Device::new(&self.port, self.baudrate, self.timeout) {
+        if let Ok(instance) = device::Device::new(&self.parameters) {
             self.instance = Some(instance);
-            Ok((
-                format!(
-                    "INIT PORT {} BAUDRATE {} TIMEOUT {}",
-                    &self.port, self.baudrate, self.timeout
-                ),
-                "".to_string(),
-                format!("Device initialized"),
-            ))
+            let mut msg = Message::new();
+            msg.tx = format!(
+                "INIT PORT {} BAUDRATE {} TIMEOUT {}",
+                &self.parameters.port, self.parameters.baudrate, self.parameters.timeout
+            );
+            msg.log = "Device initialized".to_string();
+            Ok(msg)
         } else {
             self.instance = None;
             Err(device::Error::PortNotInitialized.to_string())
