@@ -4,9 +4,25 @@ pub const DEFAULT_PORT: &str = "/dev/ttyACM0";
 pub const DEFAULT_BAUDRATE: u32 = 115200;
 pub const DEFAULT_TIMEOUT: u64 = 100; // Read timeout
 
+// len("DMC53:" + b"000") = 9
+pub const SIGNATURE_LENGTH: usize = 9;
+
+use std::time::{Duration, Instant};
+
 mod device;
+
 use crate::Message;
 use crate::dmc_is;
+
+/// Origin and the type of error
+enum ErrorKind {
+    /// Device-related error (not initialized, not ready ...)
+    Device,
+    /// Command-related error (invalid command, invalid arguments ...)
+    CommandForm,
+    /// Error due to execution on the terminal device
+    CommandDevice,
+}
 
 #[derive(Debug, Default)]
 struct PortParameters {
@@ -20,18 +36,6 @@ pub struct DeviceCommander {
     parameters: PortParameters,
     instance: Option<device::Device>,
     id: String,
-}
-
-impl device::Error {
-    pub fn to_string(&self) -> String {
-        match self {
-            device::Error::FailedToOpenPort => format!("The port can not be opened"),
-            device::Error::FailedToReceiveData => format!("The port is unreadable"),
-            device::Error::FailedToSendData => format!("The data cannot be sent to the port"),
-            device::Error::FailedToAccessPort => format!("The port is unaccessible"),
-            device::Error::PortNotInitialized => format!("The port is not initialized"),
-        }
-    }
 }
 
 impl DeviceCommander {
@@ -81,6 +85,19 @@ impl DeviceCommander {
         }
     }
 
+    pub fn process_attn(&mut self) -> std::result::Result<Message, String> {
+        match self.instance {
+            Some(ref mut instance) => {
+                instance.clear_input();
+                match instance.send(&dmc_is::IS::Attention.to_string()) {
+                    Ok(_) => Ok(Message::from_log("Request for attention sent".to_string())),
+                    Err(err) => return Err(err.to_string()),
+                }
+            }
+            None => Err(device::Error::PortNotInitialized.to_string()),
+        }
+    }
+
     pub fn process_identify(&mut self) -> std::result::Result<Message, String> {
         match self.instance {
             Some(ref mut instance) => {
@@ -92,10 +109,32 @@ impl DeviceCommander {
             }
             None => return Err(device::Error::PortNotInitialized.to_string()),
         }
+
+        let tx_msg = dmc_is::IS::Identity.to_string();
+        let mut log_msg = "".to_string();
+        // there might be some announcement garbage
         match self.receive() {
             Err(err) => Err(err),
             Ok(mut msg) => {
-                msg.tx = dmc_is::IS::Identity.to_string();
+                if msg.rx.len() != SIGNATURE_LENGTH {
+                    log_msg = format!(
+                        "First signature '{}' (len = {}) is unrecognizable. ",
+                        msg.rx.clone(),
+                        msg.rx.len()
+                    );
+                    let last_tick = Instant::now();
+                    let tick_rate = Duration::from_millis(200);
+                    loop {
+                        if last_tick.elapsed() >= tick_rate {
+                            break;
+                        }
+                    }
+                    msg = self.receive().unwrap();
+                    log_msg.push_str(&format!("Updated value: '{}'", msg.rx.clone()));
+                }
+                self.id = msg.rx.clone();
+                msg.log = log_msg;
+                msg.tx = tx_msg;
                 Ok(msg)
             }
         }
@@ -109,6 +148,14 @@ impl DeviceCommander {
             },
             None => return Err(device::Error::PortNotInitialized.to_string()),
         }
+        let last_tick = Instant::now();
+        let tick_rate = Duration::from_millis(150);
+        loop {
+            if last_tick.elapsed() >= tick_rate {
+                break;
+            }
+        }
+
         match self.receive() {
             Err(err) => Err(err),
             Ok(mut msg) => {

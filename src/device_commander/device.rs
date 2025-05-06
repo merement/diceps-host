@@ -8,6 +8,20 @@ pub enum Error {
     FailedToReceiveData,
     FailedToSendData,
     FailedToAccessPort,
+    DeviceError,
+}
+
+impl Error {
+    pub fn to_string(&self) -> String {
+        match self {
+            Self::FailedToOpenPort => format!("The port can not be opened"),
+            Self::FailedToReceiveData => format!("The port is unreadable"),
+            Self::FailedToSendData => format!("The data cannot be sent to the port"),
+            Self::FailedToAccessPort => format!("The port is unaccessible"),
+            Self::PortNotInitialized => format!("The port is not initialized"),
+            Self::DeviceError => format!("Device reported error"),
+        }
+    }
 }
 
 use serialport::ClearBuffer;

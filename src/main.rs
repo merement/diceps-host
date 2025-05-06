@@ -24,7 +24,7 @@ mod dmc_is;
 
 /// TUI caches to speed up rendering
 //#[derive(Debug)]
-struct OutPannel<'a> {
+struct Pannel<'a> {
     content: Vec<Line<'a>>,
 }
 
@@ -68,7 +68,13 @@ impl Message {
     }
 }
 
-impl<'a> OutPannel<'a> {
+/// Message with the destination Pannel (cmd, msg)
+enum DstPannel {
+    Cmd(Message),
+    Msg(Message),
+}
+
+impl<'a> Pannel<'a> {
     pub fn new() -> Self {
         Self {
             content: vec![Line::raw("".to_string())],
@@ -135,8 +141,8 @@ struct App<'a> {
     /// Flag indicating whether to listen for incoming messages
     to_listen: bool,
     /// TUI pannels content
-    cmd_pannel: OutPannel<'a>,
-    msg_pannel: OutPannel<'a>,
+    cmd_pannel: Pannel<'a>,
+    msg_pannel: Pannel<'a>,
 }
 
 fn main() -> color_eyre::Result<()> {
@@ -155,10 +161,10 @@ impl<'a> App<'a> {
             cmd_buffer: Input::default(),
             cmd_history: vec!["".to_string()],
             msgs_history: vec!["".to_string()],
-            device: DeviceCommander::new(),
+            cmd_pannel: Pannel::new(),
+            msg_pannel: Pannel::new(),
             to_listen: false,
-            cmd_pannel: OutPannel::new(),
-            msg_pannel: OutPannel::new(),
+            device: DeviceCommander::new(),
         }
     }
 
@@ -180,9 +186,7 @@ impl<'a> App<'a> {
                     }
                     match key.code {
                         KeyCode::Esc => self.quit(),
-                        KeyCode::Enter => {
-                            self.process_command();
-                        }
+                        KeyCode::Enter => self.process_command(),
                         _ => {
                             self.cmd_buffer.handle_event(&event);
                         }
@@ -191,8 +195,13 @@ impl<'a> App<'a> {
             }
 
             if last_tick.elapsed() >= tick_rate {
-                self.on_tick();
                 last_tick = Instant::now();
+                if self.to_listen {
+                    if let Err(err) = self.on_tick() {
+                        self.msg_pannel.register_err(err);
+                        self.to_listen = false;
+                    }
+                }
             }
         }
         Ok(())
@@ -315,31 +324,22 @@ impl<'a> App<'a> {
         self.running = false;
     }
 
-    fn on_tick(&mut self) {
-        if !self.to_listen {
-            return;
-        }
+    fn on_tick(&mut self) -> Result<(), String> {
         match self.device.is_incoming() {
+            Err(err) => return Err(err),
             Ok(incoming) => {
                 if incoming {
                     match self.device.receive() {
-                        Ok(msg) => {
-                            self.msg_pannel.register_msg(&msg);
-                            return;
-                        }
-                        Err(err) => {
-                            self.msg_pannel.register_err(err);
-                            self.to_listen = false;
-                            return;
+                        Err(err) => return Err(err),
+                        Ok(mut msg) => {
+                            msg.rx.push_str(" (on_tick)");
+                            self.msg_pannel.register_msg(&msg)
                         }
                     }
                 }
             }
-            Err(err) => {
-                self.msg_pannel.register_err(err);
-                self.to_listen = false;
-            }
         }
+        Ok(())
     }
 
     fn process_command(&mut self) {
@@ -350,85 +350,106 @@ impl<'a> App<'a> {
 
         let status = self.process_cmd(&current_cmd);
         match status {
-            Ok(msg) => {
-                self.msg_pannel.register_msg(&msg);
-            }
-            Err(err) => {
-                self.msg_pannel.register_err(err);
-            }
+            DstPannel::Cmd(msg) => self.cmd_pannel.register_msg(&msg),
+            DstPannel::Msg(msg) => self.msg_pannel.register_msg(&msg),
         }
     }
 
     /// Process the command
-    /// process_cmd(cmd) -> Result<(TX_String, RX_String, LOG_String), String>
-    pub fn process_cmd(&mut self, command: &String) -> Result<Message, String> {
+    pub fn process_cmd(&mut self, command: &String) -> DstPannel {
         if command.len() == 0 {
-            return Err("Command cannot be empty".to_string());
+            return DstPannel::Cmd(Message::from_err("Empty command".to_string()));
         }
         let tokens: Vec<&str> = command.split_whitespace().collect();
         match tokens[0].to_ascii_uppercase().as_str() {
-            "INIT" => return self.cmd_init(&tokens[1..]),
-            "LISTEN" => return self.cmd_listen(),
-            "STOP" => return self.cmd_stop(&tokens[1..]),
-            "SEND" => return self.cmd_send(&tokens[1..]),
-            "IDENTIFY" => return self.cmd_identify(),
-            "WAIT" => return self.cmd_wait(&tokens[1..]),
-            "DATA" => return self.cmd_data(&tokens[1..]),
-            "FINISH" => return self.cmd_finish(),
-            _ => Err(format!("Unknown command: {}", tokens[0])),
+            "INIT" => return self.cmd_da_init(&tokens[1..]),
+            "ATTN" => return self.cmd_dd_attn(),
+            "LISTEN" => return self.cmd_host_listen(),
+            "STOP" => return self.cmd_host_stop(),
+            "SEND" => return self.cmd_dd_send(&tokens[1..]),
+            "IDENTIFY" => return self.cmd_dd_identify(),
+            "WAIT" => return self.cmd_dd_wait(&tokens[1..]),
+            "DATA" => return self.cmd_dd_data(&tokens[1..]),
+            "FINISH" => return self.cmd_dd_finish(),
+            _ => {
+                return DstPannel::Cmd(Message::from_err(format!(
+                    "Unknown command: {}",
+                    tokens[0]
+                )));
+            }
         }
     }
 
-    fn cmd_init(&mut self, toks: &[&str]) -> std::result::Result<Message, String> {
+    fn cmd_da_init(&mut self, toks: &[&str]) -> DstPannel {
         if toks.len() % 2 != 0 {
-            return Err("Invalid number of arguments for INIT".to_string());
+            return DstPannel::Cmd(Message::from_err(
+                "Invalid number of arguments for INIT".to_string(),
+            ));
         }
-        return self.device.process_init(toks);
+        return {
+            let status = self.device.process_init(toks);
+            match status {
+                Ok(msg) => DstPannel::Msg(msg),
+                Err(err) => DstPannel::Msg(Message::from_err(err)),
+            }
+        };
     }
 
-    fn cmd_listen(&mut self) -> std::result::Result<Message, String> {
-        self.to_listen = true;
-        Ok(Message::from_log("Receiving...".to_string()))
-    }
-
-    fn cmd_stop(&mut self, _: &[&str]) -> std::result::Result<Message, String> {
+    fn cmd_dd_attn(&mut self) -> DstPannel {
+        let to_listen_old = self.to_listen;
         self.to_listen = false;
-        Ok(Message::from_tx("STOP".to_string()))
+        let status = self.device.process_attn();
+        self.to_listen = to_listen_old;
+        match status {
+            Ok(msg) => DstPannel::Msg(msg),
+            Err(err) => DstPannel::Msg(Message::from_err(err)),
+        }
     }
 
-    fn cmd_send(&mut self, toks: &[&str]) -> std::result::Result<Message, String> {
+    fn cmd_host_listen(&mut self) -> DstPannel {
+        self.to_listen = true;
+        DstPannel::Msg(Message::from_log("Receiving...".to_string()))
+    }
+
+    fn cmd_host_stop(&mut self) -> DstPannel {
+        self.to_listen = false;
+        DstPannel::Msg(Message::from_tx("STOP".to_string()))
+    }
+
+    fn cmd_dd_send(&mut self, toks: &[&str]) -> DstPannel {
         if toks.is_empty() {
-            return Err("No SEND data provided".to_string());
+            return DstPannel::Cmd(Message::from_err("No SEND data provided".to_string()));
         }
         let tx_string = toks.join(" ");
         if let Err(err) = self.device.send(&tx_string) {
-            return Err(err);
+            return DstPannel::Msg(Message::from_err(err));
         }
-        Ok(Message::from_tx(tx_string))
+        DstPannel::Msg(Message::from_tx(tx_string))
     }
 
-    fn cmd_identify(&mut self) -> std::result::Result<Message, String> {
-        match self.device.process_identify() {
-            Ok(msg) =>
-            // let mut msg = Message::default();
-            // msg.tx = cmd;
-            // msg.rx = name;
-            {
-                Ok(msg)
-            }
-            Err(err) => Err(err),
+    fn cmd_dd_identify(&mut self) -> DstPannel {
+        let to_listen_old = self.to_listen;
+        self.to_listen = false;
+        let status = self.device.process_identify();
+        self.to_listen = to_listen_old;
+        match status {
+            Ok(msg) => DstPannel::Msg(msg),
+            Err(err) => DstPannel::Msg(Message::from_err(err)),
         }
     }
 
-    fn cmd_finish(&mut self) -> std::result::Result<Message, String> {
-        return self.device.process_finish();
+    fn cmd_dd_finish(&mut self) -> DstPannel {
+        match self.device.process_finish() {
+            Ok(msg) => DstPannel::Msg(msg),
+            Err(err) => DstPannel::Msg(Message::from_err(err)),
+        }
     }
 
-    fn cmd_wait(&self, _: &[&str]) -> std::result::Result<Message, String> {
+    fn cmd_dd_wait(&self, _: &[&str]) -> DstPannel {
         todo!()
     }
 
-    fn cmd_data(&self, _: &[&str]) -> std::result::Result<Message, String> {
+    fn cmd_dd_data(&self, _: &[&str]) -> DstPannel {
         todo!()
     }
 }
