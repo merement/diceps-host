@@ -35,3 +35,24 @@ impl IS {
         }
     }
 }
+
+#[repr(u8)]
+pub enum MSG {
+    Ready,
+    Bye,
+    End,
+}
+
+pub const RDY: &str = "RDY";
+pub const BYE: &str = "BYE";
+pub const END: &str = "END";
+
+impl MSG {
+    pub fn to_string(&self) -> String {
+        match self {
+            MSG::Ready => RDY.to_string(),
+            MSG::Bye => BYE.to_string(),
+            MSG::End => END.to_string(),
+        }
+    }
+}

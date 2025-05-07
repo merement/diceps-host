@@ -387,8 +387,7 @@ impl<'a> App<'a> {
             ));
         }
         return {
-            let status = self.device.process_init(toks);
-            match status {
+            match self.device.process_init(toks) {
                 Ok(msg) => DstPannel::Msg(msg),
                 Err(err) => DstPannel::Msg(Message::from_err(err)),
             }
@@ -396,24 +395,40 @@ impl<'a> App<'a> {
     }
 
     fn cmd_dd_attn(&mut self) -> DstPannel {
+        // This is a multistage operation. Each stage is producing an outcome
+        // and therefore must be logged
         let to_listen_old = self.to_listen;
         self.to_listen = false;
-        let status = self.device.process_attn();
+        self.msg_pannel
+            .register_log("Attention handshake initiated".to_string());
+        match self.device.initiate_attn() {
+            Ok(msg) => self.msg_pannel.register_msg(&msg),
+            Err(err) => return DstPannel::Msg(Message::from_err(err)),
+        }
+        self.msg_pannel
+            .register_log("Confirm commitment".to_string());
+        match self.device.confirm_attn() {
+            Ok(msg) => self.msg_pannel.register_msg(&msg),
+            Err(err) => return DstPannel::Msg(Message::from_err(err)),
+        }
+        self.msg_pannel
+            .register_log("Finalizing attention handshake".to_string());
+        let status = self.device.finalize_attn();
         self.to_listen = to_listen_old;
         match status {
-            Ok(msg) => DstPannel::Msg(msg),
-            Err(err) => DstPannel::Msg(Message::from_err(err)),
+            Ok(msg) => return DstPannel::Msg(msg),
+            Err(err) => return DstPannel::Msg(Message::from_err(err)),
         }
     }
 
     fn cmd_host_listen(&mut self) -> DstPannel {
         self.to_listen = true;
-        DstPannel::Msg(Message::from_log("Receiving...".to_string()))
+        DstPannel::Msg(Message::from_log("Listening...".to_string()))
     }
 
     fn cmd_host_stop(&mut self) -> DstPannel {
         self.to_listen = false;
-        DstPannel::Msg(Message::from_tx("STOP".to_string()))
+        DstPannel::Msg(Message::from_log("Stopped listening".to_string()))
     }
 
     fn cmd_dd_send(&mut self, toks: &[&str]) -> DstPannel {

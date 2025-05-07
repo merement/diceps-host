@@ -1,4 +1,4 @@
-//const BUFFER_SIZE: usize = 1024;
+use std::time::{Duration, Instant};
 
 pub const DEFAULT_PORT: &str = "/dev/ttyACM0";
 pub const DEFAULT_BAUDRATE: u32 = 115200;
@@ -7,10 +7,9 @@ pub const DEFAULT_TIMEOUT: u64 = 100; // Read timeout
 // len("DMC53:" + b"000") = 9
 pub const SIGNATURE_LENGTH: usize = 9;
 
-use std::time::{Duration, Instant};
+const MAX_ATTEMPTS: usize = 10;
 
 mod device;
-
 use crate::Message;
 use crate::dmc_is;
 
@@ -85,34 +84,101 @@ impl DeviceCommander {
         }
     }
 
-    pub fn process_attn(&mut self) -> std::result::Result<Message, String> {
-        match self.instance {
-            Some(ref mut instance) => {
-                instance.clear_input();
-                match instance.send(&dmc_is::IS::Attention.to_string()) {
-                    Ok(_) => Ok(Message::from_log("Request for attention sent".to_string())),
-                    Err(err) => return Err(err.to_string()),
-                }
+    pub fn initiate_attn(&mut self) -> Result<Message, String> {
+        if self.instance.is_none() {
+            return Err(device::Error::PortNotInitialized.to_string());
+        }
+        let ref mut instance = self.instance.as_mut().unwrap();
+        instance.clear_input();
+
+        let cmd_str = dmc_is::IS::Attention.to_string();
+        if let Err(err) = instance.send(&cmd_str) {
+            return Err(err.to_string());
+        }
+        blocking_delay(50);
+        let mut count = 0;
+
+        // collect the last pieces together with finalizing END
+        loop {
+            count += 1;
+            if count > MAX_ATTEMPTS {
+                return Err("Timeout waiting for response".to_string());
             }
-            None => Err(device::Error::PortNotInitialized.to_string()),
+            match instance.is_incoming() {
+                Err(err) => return Err(err.to_string()),
+                Ok(false) => {
+                    blocking_delay(50);
+                    continue;
+                }
+                Ok(true) => break,
+            }
+        }
+
+        match instance.receive() {
+            Err(err) => return Err(err.to_string()),
+            Ok(data) => {
+                return Ok(Message {
+                    tx: cmd_str.clone(),
+                    rx: String::from_utf8(data).unwrap(),
+                    log: "".to_string(),
+                    err: "".to_string(),
+                });
+            }
+        }
+    }
+
+    // TODO:
+    // 1. consider collecting into a single function
+    // 2. Refactor the communication stack to Vec<Message>
+    // 3. Replace hard-coded waits by commiting loops
+    pub fn confirm_attn(&mut self) -> Result<Message, String> {
+        if self.instance.is_none() {
+            return Err(device::Error::PortNotInitialized.to_string());
+        }
+        let ref mut instance = self.instance.as_mut().unwrap();
+
+        let cmd_str = dmc_is::MSG::Ready.to_string();
+        match instance.send(&cmd_str) {
+            Err(err) => Err(err.to_string()),
+            Ok(_) => Ok(Message {
+                tx: cmd_str,
+                rx: "".to_string(),
+                log: "".to_string(),
+                err: "".to_string(),
+            }),
+        }
+    }
+
+    pub fn finalize_attn(&mut self) -> Result<Message, String> {
+        if self.instance.is_none() {
+            return Err(device::Error::PortNotInitialized.to_string());
+        }
+        let ref mut instance = self.instance.as_mut().unwrap();
+        blocking_delay(50);
+
+        match instance.receive_waiting(1500) {
+            Err(err) => Err(err.to_string()),
+            Ok(data) => Ok(Message {
+                tx: "".to_string(),
+                rx: String::from_utf8(data).unwrap(),
+                log: "".to_string(),
+                err: "".to_string(),
+            }),
         }
     }
 
     pub fn process_identify(&mut self) -> std::result::Result<Message, String> {
-        match self.instance {
-            Some(ref mut instance) => {
-                instance.clear_input();
-                match instance.send(&dmc_is::IS::Identity.to_string()) {
-                    Ok(_) => {}
-                    Err(err) => return Err(err.to_string()),
-                }
-            }
-            None => return Err(device::Error::PortNotInitialized.to_string()),
+        let cmd_str = dmc_is::IS::Identity.to_string();
+        if self.instance.is_none() {
+            return Err(device::Error::PortNotInitialized.to_string());
         }
+        let ref mut instance = self.instance.as_mut().unwrap();
+        if let Err(err) = instance.send(&cmd_str) {
+            return Err(err.to_string());
+        }
+        blocking_delay(50);
 
-        let tx_msg = dmc_is::IS::Identity.to_string();
         let mut log_msg = "".to_string();
-        // there might be some announcement garbage
         match self.receive() {
             Err(err) => Err(err),
             Ok(mut msg) => {
@@ -122,19 +188,10 @@ impl DeviceCommander {
                         msg.rx.clone(),
                         msg.rx.len()
                     );
-                    let last_tick = Instant::now();
-                    let tick_rate = Duration::from_millis(200);
-                    loop {
-                        if last_tick.elapsed() >= tick_rate {
-                            break;
-                        }
-                    }
-                    msg = self.receive().unwrap();
-                    log_msg.push_str(&format!("Updated value: '{}'", msg.rx.clone()));
                 }
                 self.id = msg.rx.clone();
                 msg.log = log_msg;
-                msg.tx = tx_msg;
+                msg.tx = cmd_str;
                 Ok(msg)
             }
         }
@@ -191,11 +248,13 @@ impl DeviceCommander {
             Ok(msg)
         } else {
             self.instance = None;
-            Err(device::Error::PortNotInitialized.to_string())
+            Err(device::Error::PortNotActivated.to_string())
         }
     }
 }
 
+// TODO: implement full parsing of
+// init port aaa baudrate bbb timeout ccc
 fn extract_init_params(tokens: &[&str]) -> (String, u32, u64) {
     match tokens[0] {
         "PORT" => {
@@ -205,5 +264,15 @@ fn extract_init_params(tokens: &[&str]) -> (String, u32, u64) {
         // let baudrate = tokens[2].parse().unwrap_or(DEFAULT_BAUDRATE);
         // let timeout = tokens[3].parse().unwrap_or(DEFAULT_TIMEOUT);
         _ => (DEFAULT_PORT.to_string(), DEFAULT_BAUDRATE, DEFAULT_TIMEOUT),
+    }
+}
+
+fn blocking_delay(delay: u64) {
+    let last_tick = Instant::now();
+    let tick_rate = Duration::from_millis(delay);
+    loop {
+        if last_tick.elapsed() >= tick_rate {
+            break;
+        }
     }
 }
