@@ -1,14 +1,10 @@
-use std::{
-    //io::stdout,
-    time::{Duration, Instant},
-};
+use std::time::{Duration, Instant};
 
-use color_eyre::Result;
+//use color_eyre;
 use crossterm::event::{self, Event, KeyCode, KeyEventKind};
-use device_commander::DeviceCommander;
+//use crossterm::ExecutableCommand;
 use ratatui::{
-    DefaultTerminal,
-    Frame, //
+    DefaultTerminal, Frame,
     layout::{Alignment, Constraint, Direction, Layout, Rect},
     style::{Color, Style, Stylize},
     text::{Line, Span, Text},
@@ -19,12 +15,16 @@ use ratatui::{
 use tui_input::Input;
 use tui_input::backend::crossterm::EventHandler;
 
-mod device_commander;
 mod dmc_is;
+mod command_parser;
+use command_parser::Parser;
+mod communicator;
+use communicator::Communicator;
+use crate::command_parser::Command;
 
 /// TUI caches to speed up rendering
 //#[derive(Debug)]
-struct Pannel<'a> {
+struct Panel<'a> {
     content: Vec<Line<'a>>,
 }
 
@@ -34,6 +34,12 @@ pub struct Message {
     rx: String,
     log: String,
     err: String,
+}
+
+impl Default for Message {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl Message {
@@ -68,13 +74,13 @@ impl Message {
     }
 }
 
-/// Message with the destination Pannel (cmd, msg)
-enum DstPannel {
+/// Message with the destination Panel (cmd, msg)
+enum DstPanel {
     Cmd(Message),
     Msg(Message),
 }
 
-impl<'a> Pannel<'a> {
+impl<'a> Panel<'a> {
     pub fn new() -> Self {
         Self {
             content: vec![Line::raw("".to_string())],
@@ -82,7 +88,7 @@ impl<'a> Pannel<'a> {
     }
 
     pub fn register_tx(&mut self, msg: String) {
-        if msg.len() != 0 {
+        if !msg.is_empty() {
             self.content.push(Line::from(vec![
                 Span::styled("TX: ", Style::new().fg(Color::Magenta)),
                 Span::raw(msg.clone()),
@@ -91,7 +97,7 @@ impl<'a> Pannel<'a> {
     }
 
     pub fn register_rx(&mut self, msg: String) {
-        if msg.len() != 0 {
+        if !msg.is_empty() {
             self.content.push(Line::from(vec![
                 Span::styled("RX: ", Style::new().fg(Color::Yellow)),
                 Span::raw(msg.clone()),
@@ -100,7 +106,7 @@ impl<'a> Pannel<'a> {
     }
 
     pub fn register_log(&mut self, msg: String) {
-        if msg.len() != 0 {
+        if !msg.is_empty() {
             self.content.push(Line::from(vec![
                 Span::styled("LOG: ", Style::new().fg(Color::Green)),
                 Span::raw(msg.clone()),
@@ -109,7 +115,7 @@ impl<'a> Pannel<'a> {
     }
 
     pub fn register_err(&mut self, msg: String) {
-        if msg.len() != 0 {
+        if !msg.is_empty() {
             self.content.push(Line::from(vec![
                 Span::styled("ERR: ", Style::new().fg(Color::Red)),
                 Span::raw(msg.clone()),
@@ -135,14 +141,15 @@ struct App<'a> {
     cmd_buffer: Input,
     /// History of commands and messages in a vector for logging
     cmd_history: Vec<String>,
-    msgs_history: Vec<String>,
+    msg_history: Vec<String>,
     /// Device commander instance
-    device: device_commander::DeviceCommander,
+    channel: Communicator,
+    lexer: Parser,
     /// Flag indicating whether to listen for incoming messages
     to_listen: bool,
-    /// TUI pannels content
-    cmd_pannel: Pannel<'a>,
-    msg_pannel: Pannel<'a>,
+    /// TUI panels content
+    cmd_panel: Panel<'a>,
+    msg_panel: Panel<'a>,
 }
 
 fn main() -> color_eyre::Result<()> {
@@ -160,16 +167,17 @@ impl<'a> App<'a> {
             running: true,
             cmd_buffer: Input::default(),
             cmd_history: vec!["".to_string()],
-            msgs_history: vec!["".to_string()],
-            cmd_pannel: Pannel::new(),
-            msg_pannel: Pannel::new(),
+            msg_history: vec!["".to_string()],
+            cmd_panel: Panel::new(),
+            msg_panel: Panel::new(),
             to_listen: false,
-            device: DeviceCommander::new(),
+            channel: Communicator::new(),
+            lexer: Parser::new(),
         }
     }
 
-    /// Application's main loop.
-    pub fn run(mut self, terminal: &mut DefaultTerminal) -> Result<()> {
+    /// Application's main loop
+    pub fn run(mut self, terminal: &mut DefaultTerminal) -> color_eyre::Result<()> {
         self.running = true;
 
         let tick_rate = Duration::from_millis(50);
@@ -181,9 +189,8 @@ impl<'a> App<'a> {
             if event::poll(timeout)? {
                 let event = event::read()?;
                 if let Event::Key(key) = event {
-                    if key.kind != KeyEventKind::Press {
-                        continue;
-                    }
+                    if key.kind != KeyEventKind::Press { continue; }
+
                     match key.code {
                         KeyCode::Esc => self.quit(),
                         KeyCode::Enter => self.process_command(),
@@ -196,18 +203,18 @@ impl<'a> App<'a> {
 
             if last_tick.elapsed() >= tick_rate {
                 last_tick = Instant::now();
-                if self.to_listen {
-                    if let Err(err) = self.on_tick() {
-                        self.msg_pannel.register_err(err);
-                        self.to_listen = false;
-                    }
+                if !self.to_listen { continue }
+
+                if let Err(err) = self.on_tick() {
+                    self.msg_panel.register_err(err);
+                    self.to_listen = false;
                 }
             }
         }
         Ok(())
     }
 
-    /// Renders the user interface.
+    /// Renders the UI
     fn render(&mut self, frame: &mut Frame) {
         let title = Text::from(" Diceps Control Panel ").green();
 
@@ -236,8 +243,8 @@ impl<'a> App<'a> {
         );
 
         self.render_control(frame, control_layout[0]);
-        self.render_history(frame, control_layout[1]);
-        self.render_response(frame, content_layout[1]);
+        self.render_cmd(frame, control_layout[1]);
+        self.render_msg(frame, content_layout[1]);
     }
 
     fn render_control(&self, frame: &mut Frame, area: Rect) {
@@ -272,13 +279,13 @@ impl<'a> App<'a> {
         frame.set_cursor_position((area.x + x as u16, area.y + 1));
     }
 
-    fn render_history(&self, frame: &mut Frame, area: Rect) {
+    fn render_cmd(&self, frame: &mut Frame, area: Rect) {
         // TODO: Implement scrolling functionality
         // let width = area.width.max(3) - 3;
         // let scroll = self.command_buffer.visual_scroll(width as usize);
         let style = Style::default().fg(Color::White);
 
-        let input = Paragraph::new(self.cmd_pannel.content.clone())
+        let input = Paragraph::new(self.cmd_panel.content.clone())
             .style(style)
             //.scroll((0, scroll as u16))
             .block(
@@ -289,23 +296,24 @@ impl<'a> App<'a> {
         frame.render_widget(input, area);
     }
 
-    fn render_response(&self, frame: &mut Frame, area: Rect) {
+    fn render_msg(&mut self, frame: &mut Frame, area: Rect) {
         // TODO: Implement scrolling functionality
         // let width = area.width.max(3) - 3;
         // let scroll = self.command_buffer.visual_scroll(width as usize);
         let style = Style::default().fg(Color::White);
 
-        let device = format!(" Device: {} ", self.device.get_id());
-        let state = if self.to_listen {
+        let device = format!(" Device: {} ", self.channel.get_id());
+        let device_status = format!(" Synced: {}", self.channel.get_device_status());
+        let monitor_state = if self.to_listen {
             "Listen".to_string()
         } else {
             "Idle".to_string()
         };
-        let state = format!(" Status: {} ", state);
-        let status_title = Line::from(format!("{}{}", device, state));
+        let monitor = format!(" Monitor: {monitor_state} ");
+        let status_title = Line::from(format!("{}{}{}", &device, &device_status, &monitor));
 
         frame.render_widget(
-            Paragraph::new(self.msg_pannel.content.clone())
+            Paragraph::new(self.msg_panel.content.clone())
                 .style(style)
                 //.scroll((0, scroll as u16))
                 .block(
@@ -325,16 +333,16 @@ impl<'a> App<'a> {
     }
 
     fn on_tick(&mut self) -> Result<(), String> {
-        match self.device.is_incoming() {
+        match self.channel.is_incoming() {
             Err(err) => return Err(err),
             Ok(incoming) => {
-                if incoming {
-                    match self.device.receive() {
-                        Err(err) => return Err(err),
-                        Ok(mut msg) => {
-                            msg.rx.push_str(" (on_tick)");
-                            self.msg_pannel.register_msg(&msg)
-                        }
+                if !incoming { return Ok(()); }
+
+                match self.channel.receive() {
+                    Err(err) => return Err(err),
+                    Ok(mut msg) => {
+                        msg.rx.push_str(" (on_tick)");
+                        self.msg_panel.register_msg(&msg)
                     }
                 }
             }
@@ -346,125 +354,85 @@ impl<'a> App<'a> {
         let current_cmd = self.cmd_buffer.value_and_reset();
 
         self.cmd_history.push(current_cmd.clone());
-        self.cmd_pannel.register_log(current_cmd.clone());
+        self.cmd_panel.register_log(current_cmd.clone());
 
-        let status = self.process_cmd(&current_cmd);
-        match status {
-            DstPannel::Cmd(msg) => self.cmd_pannel.register_msg(&msg),
-            DstPannel::Msg(msg) => self.msg_pannel.register_msg(&msg),
+        if current_cmd.is_empty() {
+            self.cmd_panel.register_msg(&Message::from_err("Empty command".to_string()));
+            return;
+        }
+
+        let program  = self.lexer.process(&current_cmd);
+        if let Err(err) = program {
+            return self.cmd_panel.register_err(err);
+        }
+        let program = program.unwrap();
+        if program.is_empty() {
+            self.cmd_panel.register_log("Instruction registered".to_string());
+        }
+        // we need to detach the executed program from self
+        for cmd in program.clone() {
+            match cmd {
+                Command::Host(insts) => self.execute_host(&insts),
+                Command::Communicator(insts) => self.execute_comm(&insts),
+                Command::Device(insts) => self.execute_dev(&insts),
+            }
         }
     }
-
-    /// Process the command
-    pub fn process_cmd(&mut self, command: &String) -> DstPannel {
-        if command.len() == 0 {
-            return DstPannel::Cmd(Message::from_err("Empty command".to_string()));
+    
+    fn process_response(&mut self, response: &DstPanel) {
+        match response {
+            DstPanel::Msg(msg) => {self.msg_panel.register_msg(msg)},
+            DstPanel::Cmd(msg) => {self.cmd_panel.register_msg(msg)},
         }
-        let tokens: Vec<&str> = command.split_whitespace().collect();
-        match tokens[0].to_ascii_uppercase().as_str() {
-            "INIT" => return self.cmd_da_init(&tokens[1..]),
-            "ATTN" => return self.cmd_dd_attn(),
-            "LISTEN" => return self.cmd_host_listen(),
-            "STOP" => return self.cmd_host_stop(),
-            "SEND" => return self.cmd_dd_send(&tokens[1..]),
-            "IDENTIFY" => return self.cmd_dd_identify(),
-            "WAIT" => return self.cmd_dd_wait(&tokens[1..]),
-            "DATA" => return self.cmd_dd_data(&tokens[1..]),
-            "FINISH" => return self.cmd_dd_finish(),
-            _ => {
-                return DstPannel::Cmd(Message::from_err(format!(
-                    "Unknown command: {}",
-                    tokens[0]
-                )));
+    } 
+    fn execute_host(&mut self, instructions: &Vec<dmc_is::HostIS>) {
+        for inst in instructions {
+            let status = match inst {
+                dmc_is::HostIS::Listen => self.cmd_host_listen(),
+                dmc_is::HostIS::Stop => self.cmd_host_stop(),
+            };
+            self.process_response(&status);
+        }
+    }
+    
+    fn execute_comm(&mut self, instructions: &Vec<dmc_is::CommIS>) {
+        for inst in instructions {
+            let status = self.channel.execute(inst);
+            match status {
+                Ok(msg) => self.msg_panel.register_msg(&msg),
+                Err(err) => self.cmd_panel.register_err(err),
             }
         }
     }
 
-    fn cmd_da_init(&mut self, toks: &[&str]) -> DstPannel {
-        if toks.len() % 2 != 0 {
-            return DstPannel::Cmd(Message::from_err(
-                "Invalid number of arguments for INIT".to_string(),
-            ));
-        }
-        return {
-            match self.device.process_init(toks) {
-                Ok(msg) => DstPannel::Msg(msg),
-                Err(err) => DstPannel::Msg(Message::from_err(err)),
+    fn execute_dev(&mut self, instructions: &Vec<dmc_is::DeviceIS>) {
+        for inst in instructions {
+            let status = self.channel.execute_pass(inst);
+            match status {
+                Ok(messages) => {
+                    for msg in messages {
+                        self.msg_panel.register_msg(&msg);
+                    }
+                },
+                Err(err) => self.cmd_panel.register_err(err),
             }
-        };
-    }
-
-    fn cmd_dd_attn(&mut self) -> DstPannel {
-        // This is a multistage operation. Each stage is producing an outcome
-        // and therefore must be logged
-        let to_listen_old = self.to_listen;
-        self.to_listen = false;
-        self.msg_pannel
-            .register_log("Attention handshake initiated".to_string());
-        match self.device.initiate_attn() {
-            Ok(msg) => self.msg_pannel.register_msg(&msg),
-            Err(err) => return DstPannel::Msg(Message::from_err(err)),
-        }
-        self.msg_pannel
-            .register_log("Confirm commitment".to_string());
-        match self.device.confirm_attn() {
-            Ok(msg) => self.msg_pannel.register_msg(&msg),
-            Err(err) => return DstPannel::Msg(Message::from_err(err)),
-        }
-        self.msg_pannel
-            .register_log("Finalizing attention handshake".to_string());
-        let status = self.device.finalize_attn();
-        self.to_listen = to_listen_old;
-        match status {
-            Ok(msg) => return DstPannel::Msg(msg),
-            Err(err) => return DstPannel::Msg(Message::from_err(err)),
         }
     }
-
-    fn cmd_host_listen(&mut self) -> DstPannel {
+    
+    fn cmd_host_listen(&mut self) -> DstPanel {
         self.to_listen = true;
-        DstPannel::Msg(Message::from_log("Listening...".to_string()))
+        DstPanel::Msg(Message::from_log("Listening...".to_string()))
     }
 
-    fn cmd_host_stop(&mut self) -> DstPannel {
+    fn cmd_host_stop(&mut self) -> DstPanel {
         self.to_listen = false;
-        DstPannel::Msg(Message::from_log("Stopped listening".to_string()))
+        DstPanel::Msg(Message::from_log("Stopped listening".to_string()))
     }
-
-    fn cmd_dd_send(&mut self, toks: &[&str]) -> DstPannel {
-        if toks.is_empty() {
-            return DstPannel::Cmd(Message::from_err("No SEND data provided".to_string()));
-        }
-        let tx_string = toks.join(" ");
-        if let Err(err) = self.device.send(&tx_string) {
-            return DstPannel::Msg(Message::from_err(err));
-        }
-        DstPannel::Msg(Message::from_tx(tx_string))
-    }
-
-    fn cmd_dd_identify(&mut self) -> DstPannel {
-        let to_listen_old = self.to_listen;
-        self.to_listen = false;
-        let status = self.device.process_identify();
-        self.to_listen = to_listen_old;
-        match status {
-            Ok(msg) => DstPannel::Msg(msg),
-            Err(err) => DstPannel::Msg(Message::from_err(err)),
-        }
-    }
-
-    fn cmd_dd_finish(&mut self) -> DstPannel {
-        match self.device.process_finish() {
-            Ok(msg) => DstPannel::Msg(msg),
-            Err(err) => DstPannel::Msg(Message::from_err(err)),
-        }
-    }
-
-    fn cmd_dd_wait(&self, _: &[&str]) -> DstPannel {
-        todo!()
-    }
-
-    fn cmd_dd_data(&self, _: &[&str]) -> DstPannel {
-        todo!()
-    }
+    
+    // fn cmd_da_select(&mut self, tokens: &[&str]) -> DstPanel {
+    //     return match self.channel.select(tokens) {
+    //         Err(err) => DstPanel::Msg(Message::from_err(err)),
+    //         Ok(msg) => DstPanel::Msg(msg),
+    //     };
+    // }
 }

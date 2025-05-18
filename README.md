@@ -1,8 +1,12 @@
 # comm-serial
 
-TUI for communications through the serial port.
+TUI for controlling and communicating with external implementations of the RDIM.
 
 ## Implementation
+
+### Channels
+
+Currently, only communications through the serial port are supported.
 
 ### TUI
 
