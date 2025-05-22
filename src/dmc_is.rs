@@ -2,18 +2,24 @@
 //! Mnemonics are defined as [u8] regardless of their executor
 //! methods `to_string(...)` convert mnemonics to String for the host
 //! methods `to_bytes(...)` convert them to bytes for internal communications
-//! 
+//!
 
-/// Mnemonics and instructions
+/// Canonical mnemonics and instructions
 pub const LISTEN: &[u8] = b"LISTEN";
 pub const STOP: &[u8] = b"STOP";
-pub const IDENTIFY: &[u8]  = b"IDFY";
-pub const WAIT: &[u8]  = b"WAIT";
-pub const DATA: &[u8]  = b"DATA";
-pub const DEND: &[u8]  = b"DEND";
-pub const ATTN: &[u8]  = b"ATTN";
-pub const FINI: &[u8]  = b"FINI";
-pub const INIT: &[u8]  = b"INIT";
+pub const IDENTIFY: &[u8] = b"IDFY";
+pub const ATTN: &[u8] = b"ATTN";
+pub const FINI: &[u8] = b"FINI";
+pub const INIT: &[u8] = b"INIT";
+pub const SELECT: &[u8] = b"SELECT";
+// pub const WAIT: &[u8] = b"WAIT";
+// pub const DATA: &[u8] = b"DATA";
+// pub const DEND: &[u8] = b"DEND";
+
+/// Alternative mnemonics for the command prompt
+pub const IDENTIFY_STR: &[u8] = b"IDENTIFY";
+pub const FINI_STR: &[u8] = b"FINISH";
+pub const ATTN_STR: &[u8] = b"ATTENTION";
 
 #[derive(Clone)]
 /// Host instruction set
@@ -21,34 +27,34 @@ pub enum HostIS {
     Listen,
     Stop,
 }
+// impl HostIS {
+//     pub fn to_string(&self) -> String {
+//         match self {
+//             Self::Listen => bytes_to_string(LISTEN),
+//             Self::Stop => bytes_to_string(STOP),
+//         }
+//     }
+// }
 
-impl HostIS {
-    pub fn to_string(&self) -> String {
-        match self {
-            Self::Listen => bytes_to_string(LISTEN),
-            Self::Stop => bytes_to_string(STOP),
-        }
-        
-    }
-}
+use crate::communicator;
 
 #[derive(Clone)]
 pub enum CommIS {
-    Init(String, u32, u64), // port, baud rate, timeout
-    StartAttention,
-    ConfirmAttention,
-    FinalizeAttention,
+    Init(communicator::PortParameters), // port, baud rate, timeout
+    Select(String),                     // for future implementation
 }
 
 impl CommIS {
     pub fn to_string(&self) -> String {
-        match self { 
-            Self::Init(port, rate, timeout) => 
-                format!("{} PORT {} BAUDRATE {} TIMEOUT {}", 
-                        bytes_to_string(INIT), port, rate, timeout),
-            Self::StartAttention => "Attention handshake initiated".to_string(),
-            Self::ConfirmAttention => "Confirm commitment".to_string(),
-            Self::FinalizeAttention => "Finalizing attention handshake".to_string(),
+        match self {
+            Self::Init(port_parameters) => format!(
+                "{} PORT {} BAUDRATE {} TIMEOUT {}",
+                bytes_to_string(INIT),
+                port_parameters.port,
+                port_parameters.baudrate,
+                port_parameters.timeout
+            ),
+            Self::Select(socket) => format!("{} {}", bytes_to_string(SELECT), socket),
         }
     }
 }
@@ -60,36 +66,35 @@ pub enum DeviceIS {
     /// request attention of the passive listener (start engaged session)
     Attention,
     /// Identify itself
-    Identify,    
-    /// designates following `usize` bytes as data
-    Data(usize),
-    /// end the data transmission session
-    DataEnd,
+    Identify,
     /// drop attention (stop engaged session)
     Finish,
+    // /// designates following `usize` bytes as data
+    // Data(usize),
+    // /// end the data transmission session
+    // DataEnd,
 }
-
 
 impl DeviceIS {
     /// Convert instruction to string for handling by the host
     pub fn to_string(&self) -> String {
         match self {
             DeviceIS::Identify => bytes_to_string(IDENTIFY),
-            DeviceIS::Data(data) => format!("{} {data}", bytes_to_string(DATA)),
-            DeviceIS::DataEnd => bytes_to_string(DEND),
             DeviceIS::Attention => bytes_to_string(ATTN),
             DeviceIS::Finish => bytes_to_string(FINI),
+            // DeviceIS::Data(data) => format!("{} {data}", bytes_to_string(DATA)),
+            // DeviceIS::DataEnd => bytes_to_string(DEND),
         }
     }
-    
+
     /// Convert instruction to bytes for sending to the device
     pub fn to_bytes(&self) -> &[u8] {
         match self {
             DeviceIS::Identify => IDENTIFY,
-            DeviceIS::Data(_) => DATA,
-            DeviceIS::DataEnd => DEND,
             DeviceIS::Attention => ATTN,
             DeviceIS::Finish => FINI,
+            // DeviceIS::Data(_) => DATA,
+            // DeviceIS::DataEnd => DEND,
         }
     }
 }
@@ -114,12 +119,18 @@ impl MSG {
         }
     }
 
+    pub fn to_bytes(&self) -> &[u8] {
+        match self {
+            MSG::Ready => RDY,
+            MSG::Bye => BYE,
+            MSG::End => END,
+        }
+    }
 }
 
 fn bytes_to_string(bytes: &[u8]) -> String {
     String::from_utf8(bytes.into()).unwrap()
 }
-
 // stop and wait for command
 // Stop,
 // wait for data (start session)

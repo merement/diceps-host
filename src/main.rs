@@ -15,18 +15,12 @@ use ratatui::{
 use tui_input::Input;
 use tui_input::backend::crossterm::EventHandler;
 
-mod dmc_is;
 mod command_parser;
+mod dmc_is;
 use command_parser::Parser;
 mod communicator;
-use communicator::Communicator;
 use crate::command_parser::Command;
-
-/// TUI caches to speed up rendering
-//#[derive(Debug)]
-struct Panel<'a> {
-    content: Vec<Line<'a>>,
-}
+use communicator::Communicator;
 
 /// Exchange packet
 pub struct Message {
@@ -80,6 +74,13 @@ enum DstPanel {
     Msg(Message),
 }
 
+/// Panel's content for TUI caches and logging
+struct Panel<'a> {
+    content: Vec<Line<'a>>,
+    // TODO: Implement Line registration
+    // (line-id (timestamp ?), Line)
+}
+
 impl<'a> Panel<'a> {
     pub fn new() -> Self {
         Self {
@@ -93,6 +94,7 @@ impl<'a> Panel<'a> {
                 Span::styled("TX: ", Style::new().fg(Color::Magenta)),
                 Span::raw(msg.clone()),
             ]));
+            // self.line_id.push(Instant::now());
         }
     }
 
@@ -141,7 +143,7 @@ struct App<'a> {
     cmd_buffer: Input,
     /// History of commands and messages in a vector for logging
     cmd_history: Vec<String>,
-    msg_history: Vec<String>,
+    // msg_history: Vec<String>,
     /// Device commander instance
     channel: Communicator,
     lexer: Parser,
@@ -167,7 +169,7 @@ impl<'a> App<'a> {
             running: true,
             cmd_buffer: Input::default(),
             cmd_history: vec!["".to_string()],
-            msg_history: vec!["".to_string()],
+            //msg_history: vec!["".to_string()],
             cmd_panel: Panel::new(),
             msg_panel: Panel::new(),
             to_listen: false,
@@ -189,7 +191,9 @@ impl<'a> App<'a> {
             if event::poll(timeout)? {
                 let event = event::read()?;
                 if let Event::Key(key) = event {
-                    if key.kind != KeyEventKind::Press { continue; }
+                    if key.kind != KeyEventKind::Press {
+                        continue;
+                    }
 
                     match key.code {
                         KeyCode::Esc => self.quit(),
@@ -203,7 +207,9 @@ impl<'a> App<'a> {
 
             if last_tick.elapsed() >= tick_rate {
                 last_tick = Instant::now();
-                if !self.to_listen { continue }
+                if !self.to_listen {
+                    continue;
+                }
 
                 if let Err(err) = self.on_tick() {
                     self.msg_panel.register_err(err);
@@ -236,7 +242,7 @@ impl<'a> App<'a> {
             .constraints([Constraint::Length(3), Constraint::Percentage(100)])
             .split(content_layout[0]);
 
-        // Render the app header
+        // The app header
         frame.render_widget(
             Paragraph::new(title).alignment(Alignment::Center),
             app_layout[0],
@@ -336,7 +342,9 @@ impl<'a> App<'a> {
         match self.channel.is_incoming() {
             Err(err) => return Err(err),
             Ok(incoming) => {
-                if !incoming { return Ok(()); }
+                if !incoming {
+                    return Ok(());
+                }
 
                 match self.channel.receive() {
                     Err(err) => return Err(err),
@@ -357,17 +365,19 @@ impl<'a> App<'a> {
         self.cmd_panel.register_log(current_cmd.clone());
 
         if current_cmd.is_empty() {
-            self.cmd_panel.register_msg(&Message::from_err("Empty command".to_string()));
+            self.cmd_panel
+                .register_msg(&Message::from_err("Empty command".to_string()));
             return;
         }
 
-        let program  = self.lexer.process(&current_cmd);
+        let program = self.lexer.process(&current_cmd);
         if let Err(err) = program {
             return self.cmd_panel.register_err(err);
         }
         let program = program.unwrap();
         if program.is_empty() {
-            self.cmd_panel.register_log("Instruction registered".to_string());
+            self.cmd_panel
+                .register_log("Instruction registered".to_string());
         }
         // we need to detach the executed program from self
         for cmd in program.clone() {
@@ -378,13 +388,13 @@ impl<'a> App<'a> {
             }
         }
     }
-    
+
     fn process_response(&mut self, response: &DstPanel) {
         match response {
-            DstPanel::Msg(msg) => {self.msg_panel.register_msg(msg)},
-            DstPanel::Cmd(msg) => {self.cmd_panel.register_msg(msg)},
+            DstPanel::Msg(msg) => self.msg_panel.register_msg(msg),
+            DstPanel::Cmd(msg) => self.cmd_panel.register_msg(msg),
         }
-    } 
+    }
     fn execute_host(&mut self, instructions: &Vec<dmc_is::HostIS>) {
         for inst in instructions {
             let status = match inst {
@@ -394,7 +404,7 @@ impl<'a> App<'a> {
             self.process_response(&status);
         }
     }
-    
+
     fn execute_comm(&mut self, instructions: &Vec<dmc_is::CommIS>) {
         for inst in instructions {
             let status = self.channel.execute(inst);
@@ -413,12 +423,12 @@ impl<'a> App<'a> {
                     for msg in messages {
                         self.msg_panel.register_msg(&msg);
                     }
-                },
+                }
                 Err(err) => self.cmd_panel.register_err(err),
             }
         }
     }
-    
+
     fn cmd_host_listen(&mut self) -> DstPanel {
         self.to_listen = true;
         DstPanel::Msg(Message::from_log("Listening...".to_string()))
@@ -428,11 +438,4 @@ impl<'a> App<'a> {
         self.to_listen = false;
         DstPanel::Msg(Message::from_log("Stopped listening".to_string()))
     }
-    
-    // fn cmd_da_select(&mut self, tokens: &[&str]) -> DstPanel {
-    //     return match self.channel.select(tokens) {
-    //         Err(err) => DstPanel::Msg(Message::from_err(err)),
-    //         Ok(msg) => DstPanel::Msg(msg),
-    //     };
-    // }
 }
