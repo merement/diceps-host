@@ -1,4 +1,4 @@
-use std::fmt;
+ use std::fmt;
 use std::time::{Duration, Instant};
 
 pub const DEFAULT_PORT: &str = "/dev/ttyACM0";

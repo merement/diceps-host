@@ -1,4 +1,4 @@
-use crate::communicator::PortParameters;
+use crate::communicator::serial::PortParameters;
 use crate::dmc_is;
 use crate::dmc_is::{CommIS, DeviceIS, HostIS};
 
@@ -42,7 +42,7 @@ impl Parser {
             // dmc_is::DEND => self.cmd_listen(tokens),
             _ => return Err("Unrecognized command".to_string()),
         } {
-            return Err(format!("While parsing '{command}': {err}"));
+            return Err(format!("Error while parsing '{command}': {err}"));
         }
         Ok(&self.execute_list)
     }

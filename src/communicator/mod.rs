@@ -5,8 +5,8 @@ pub const SIGNATURE_LENGTH: usize = 9;
 
 //const MAX_ATTEMPTS: usize = 10;
 
-mod serial;
-pub use serial::PortParameters;
+pub mod serial;
+use serial::PortParameters;
 use serial::{DEFAULT_BAUDRATE, DEFAULT_PORT, DEFAULT_TIMEOUT};
 
 use crate::Message;

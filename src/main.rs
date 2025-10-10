@@ -15,11 +15,10 @@ use ratatui::{
 use tui_input::Input;
 use tui_input::backend::crossterm::EventHandler;
 
-mod command_parser;
 mod dmc_is;
-use command_parser::Parser;
+mod command_parser;
+use command_parser::{Parser, Command};
 mod communicator;
-use crate::command_parser::Command;
 use communicator::Communicator;
 
 /// Exchange packet
@@ -77,7 +76,7 @@ enum DstPanel {
 /// Panel's content for TUI caches and logging
 struct Panel<'a> {
     content: Vec<Line<'a>>,
-    // TODO: Implement Line registration
+    // TODO: Implement Line registration for logging
     // (line-id (timestamp ?), Line)
 }
 
@@ -85,46 +84,52 @@ impl<'a> Panel<'a> {
     pub fn new() -> Self {
         Self {
             content: vec![Line::raw("".to_string())],
-        }
-    }
-
-    pub fn register_tx(&mut self, msg: String) {
-        if !msg.is_empty() {
-            self.content.push(Line::from(vec![
-                Span::styled("TX: ", Style::new().fg(Color::Magenta)),
-                Span::raw(msg.clone()),
-            ]));
+            // /// When the panel (log) is created
             // self.line_id.push(Instant::now());
         }
     }
 
+    pub fn register_tx(&mut self, msg: String) {
+        if msg.is_empty() { return }
+        
+        self.content.push(Line::from(vec![
+            Span::styled("TX: ", Style::new().fg(Color::Magenta)),
+            Span::raw(msg.clone()),
+        ]));
+        // self.line_id.push(Instant::now());
+    }
+
     pub fn register_rx(&mut self, msg: String) {
-        if !msg.is_empty() {
-            self.content.push(Line::from(vec![
-                Span::styled("RX: ", Style::new().fg(Color::Yellow)),
-                Span::raw(msg.clone()),
-            ]));
-        }
+        if msg.is_empty() { return }
+
+        self.content.push(Line::from(vec![
+            Span::styled("RX: ", Style::new().fg(Color::Yellow)),
+            Span::raw(msg.clone()),
+        ]));
+        // self.line_id.push(Instant::now());
     }
 
     pub fn register_log(&mut self, msg: String) {
-        if !msg.is_empty() {
-            self.content.push(Line::from(vec![
-                Span::styled("LOG: ", Style::new().fg(Color::Green)),
-                Span::raw(msg.clone()),
-            ]));
-        }
+        if msg.is_empty() { return }
+
+        self.content.push(Line::from(vec![
+            Span::styled("LOG: ", Style::new().fg(Color::Green)),
+            Span::raw(msg.clone()),
+        ]));
+        // self.line_id.push(Instant::now());
     }
 
     pub fn register_err(&mut self, msg: String) {
-        if !msg.is_empty() {
-            self.content.push(Line::from(vec![
-                Span::styled("ERR: ", Style::new().fg(Color::Red)),
-                Span::raw(msg.clone()),
-            ]));
-        }
+        if msg.is_empty() { return }
+
+        self.content.push(Line::from(vec![
+            Span::styled("ERR: ", Style::new().fg(Color::Red)),
+            Span::raw(msg.clone()),
+        ]));
+        // self.line_id.push(Instant::now());
     }
 
+    // Register full Message in order: TX, RX, LOG, ERR
     pub fn register_msg(&mut self, msg: &Message) {
         self.register_tx(msg.tx.clone());
         self.register_rx(msg.rx.clone());
@@ -133,18 +138,11 @@ impl<'a> Panel<'a> {
     }
 }
 
-/// The state of the UI component of the application and interfacing
-/// data structures
-//#[derive(Default)]
 struct App<'a> {
     /// Run/Quit flag
     running: bool,
     /// Buffer holding the current command
     cmd_buffer: Input,
-    /// History of commands and messages in a vector for logging
-    cmd_history: Vec<String>,
-    // msg_history: Vec<String>,
-    /// Device commander instance
     channel: Communicator,
     lexer: Parser,
     /// Flag indicating whether to listen for incoming messages
@@ -168,8 +166,6 @@ impl<'a> App<'a> {
         App {
             running: true,
             cmd_buffer: Input::default(),
-            cmd_history: vec!["".to_string()],
-            //msg_history: vec!["".to_string()],
             cmd_panel: Panel::new(),
             msg_panel: Panel::new(),
             to_listen: false,
@@ -178,10 +174,7 @@ impl<'a> App<'a> {
         }
     }
 
-    /// Application's main loop
     pub fn run(mut self, terminal: &mut DefaultTerminal) -> color_eyre::Result<()> {
-        self.running = true;
-
         let tick_rate = Duration::from_millis(50);
         let mut last_tick = Instant::now();
         while self.running {
@@ -191,25 +184,18 @@ impl<'a> App<'a> {
             if event::poll(timeout)? {
                 let event = event::read()?;
                 if let Event::Key(key) = event {
-                    if key.kind != KeyEventKind::Press {
-                        continue;
-                    }
-
+                    if key.kind != KeyEventKind::Press { continue; }
                     match key.code {
                         KeyCode::Esc => self.quit(),
                         KeyCode::Enter => self.process_command(),
-                        _ => {
-                            self.cmd_buffer.handle_event(&event);
-                        }
+                        _ => { self.cmd_buffer.handle_event(&event); },
                     }
                 }
             }
 
             if last_tick.elapsed() >= tick_rate {
                 last_tick = Instant::now();
-                if !self.to_listen {
-                    continue;
-                }
+                if !self.to_listen { continue; }
 
                 if let Err(err) = self.on_tick() {
                     self.msg_panel.register_err(err);
@@ -234,12 +220,16 @@ impl<'a> App<'a> {
 
         let content_layout = Layout::default()
             .direction(Direction::Horizontal)
-            .constraints([Constraint::Percentage(50), Constraint::Percentage(50)])
+            .constraints([
+                Constraint::Percentage(50),
+                Constraint::Percentage(50)])
             .split(app_layout[1]);
 
         let control_layout = Layout::default()
             .direction(Direction::Vertical)
-            .constraints([Constraint::Length(3), Constraint::Percentage(100)])
+            .constraints([
+                Constraint::Length(3),
+                Constraint::Percentage(100)])
             .split(content_layout[0]);
 
         // The app header
@@ -360,8 +350,6 @@ impl<'a> App<'a> {
 
     fn process_command(&mut self) {
         let current_cmd = self.cmd_buffer.value_and_reset();
-
-        self.cmd_history.push(current_cmd.clone());
         self.cmd_panel.register_log(current_cmd.clone());
 
         if current_cmd.is_empty() {
@@ -439,3 +427,7 @@ impl<'a> App<'a> {
         DstPanel::Msg(Message::from_log("Stopped listening".to_string()))
     }
 }
+
+    // /// History of commands and messages in a vector for logging
+    // cmd_history: Vec<String>,
+    // msg_history: Vec<String>,

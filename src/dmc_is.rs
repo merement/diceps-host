@@ -40,8 +40,8 @@ use crate::communicator;
 
 #[derive(Clone)]
 pub enum CommIS {
-    Init(communicator::PortParameters), // port, baud rate, timeout
-    Select(String),                     // for future implementation
+    Init(communicator::serial::PortParameters), // port, baud rate, timeout
+    Select(String),                             // for future implementation
 }
 
 impl CommIS {
