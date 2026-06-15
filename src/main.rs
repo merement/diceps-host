@@ -418,7 +418,7 @@ impl App {
             " Quit: ".into(),
             "<Esc>".blue().bold(),
             ", ".into(),
-            "'exit'".blue().bold(),
+            "'quit'".blue().bold(),
         ]);
 
         let width = area.width.max(3) - 3; // borders and cursor
