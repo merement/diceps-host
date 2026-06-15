@@ -1,30 +1,68 @@
-# comm-serial
+# diceps-host
 
-An experimental TUI App for controlling and communicating with external implementations of the RDIM.
+## Dice Architecture Host Orchestrator
 
-## Implementation
+A Rust-based, terminal-native host interface and control utility for communicating with, monitoring, and controlling Dice-based computing architectures.
 
-### Channels
+This application serves as the primary evaluation gateway for the Dice architecture. It supports physical hardware-in-the-loop (HIL) environments—such as the companion ESP32-C6 emulator—as well as software-defined simulation backends.
 
-Currently, only communications through the serial port are supported.
+------------------------------
 
-### TUI
+## 📌 Project Role & Vision
 
-The TUI engine is [Ratatui]. Inputs are handled by [tui-input]
+This host application is planned to be an extensible entry point designed to interface with the Dice architecture across diverse execution backends.
 
-[Ratatui]: https://ratatui.rs
+                        +----------------------------+
 
-[Ratatui github repository](https://github.com/ratatui/ratatui/tree/main)
+                        | Dice Host Orchestrator     |
+                        | (TUI / CLI Control Center) |
+                        +----------------------------+
+                                      |
+         +----------------------------+----------------------------+
 
-[Ratatui on docs.rs](https://docs.rs/ratatui/latest/ratatui/)
+         | (Serial Link)              | (UNIX Domain Socket)       | (Wireless Layer)
+         v                            v                            v
++------------------+         +------------------+         +------------------+
 
-[Ratatui crate](https://crates.io/crates/ratatui/)
+|    ESP32-C6      |         |  Local Software  |         |   Networked /    |
+| Firmware Target  |         |    Simulator     |         | Production Node  |
++------------------+         +------------------+         +------------------+
 
-[tui-input]: https://crates.io/crates/tui-input
+------------------------------
 
-[tui-input github repository](https://github.com/sayanarijit/tui-input/tree/main)
+## ⚡ Key Features
 
-[tui-input on docs.rs](https://docs.rs/tui-input/latest/tui_input/index.html)
+* Interactive Ratatui Dashboard: Built using the [ratatui](https://crates.io/crates/ratatui) ecosystem to provide real-time terminal telemetry, live register auditing, and responsive hardware state visualization.
+* Bi-Directional Command Pipeline: Streamlined infrastructure for issuing control sequences, managing state overrides, and retrieving architecture health reports.
+* Backend-Agnostic Core: Decoupled protocol abstraction layer ready to transition seamlessly between physical and virtual endpoints.
+
+------------------------------
+
+## 🚀 Getting Started
+
+Because this is a standard Cargo project, getting the orchestrator running locally requires minimal setup. The build engine handles all crate dependencies automatically.
+
+   1. Clone the repository:
+   
+    git clone https://github.com<your-username>/<your-repo-name>.git
+    cd <your-repo-name>
+   
+   2. Execute the application:
+   
+    cargo run
+   
+   
+------------------------------
+## 🔮 Roadmap & Future Research
+
+* Multi-Transport Communication Layer:
+* Wired serial communication (/dev/tty / COM ports) for hardware testing.
+   * Local UNIX-domain sockets (UDS) for low-overhead software simulation loops.
+   * Wireless communication layers (such as Wi-Fi or Bluetooth LE networks) for remote node management.
+* Headless & Micro-TUI Execution:
+* Configurable compilation flags to toggle between a lean, scriptable CLI tool and the fully featured interactive TUI dashboard.
+
+------------------------------
 
 ## License
 

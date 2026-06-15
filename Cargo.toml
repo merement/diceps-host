@@ -1,5 +1,5 @@
 [package]
-name = "comm-serial"
+name = "diceps-host"
 version = "0.1.0"
 description = "TUI for communications through the serial port"
 authors = ["Misha Erementchouk <merement@gmail.com>"]

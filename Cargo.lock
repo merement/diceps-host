@@ -180,17 +180,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "comm-serial"
-version = "0.1.0"
-dependencies = [
- "color-eyre",
- "crossterm",
- "ratatui 0.29.0",
- "serialport",
- "tui-input",
-]
-
-[[package]]
 name = "compact_str"
 version = "0.8.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -322,6 +311,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9c9e6a11ca8224451684bc0d7d5a7adbf8f2fd6887261a1cfc3c0432f9d4068e"
 dependencies = [
  "powerfmt",
+]
+
+[[package]]
+name = "diceps-host"
+version = "0.1.0"
+dependencies = [
+ "color-eyre",
+ "crossterm",
+ "ratatui 0.29.0",
+ "serialport",
+ "tui-input",
 ]
 
 [[package]]
