@@ -30,16 +30,20 @@ impl Parser {
         let command = command.to_uppercase();
         let tokens: Vec<&str> = command.split_whitespace().collect();
         if let Err(err) = match tokens[0].as_bytes() {
+            // Host
             dmc_is::LISTEN => self.cmd_listen(),
             dmc_is::STOP => self.cmd_stop(),
+            dmc_is::QUIT => self.cmd_quit(),
+            // Communicator
+            dmc_is::INIT => self.cmd_init(&tokens[1..]),
+            dmc_is::SELECT => self.cmd_select(&tokens[1..]),
+            // Device
             dmc_is::IDENTIFY | dmc_is::IDENTIFY_STR => self.cmd_identify(),
             dmc_is::ATTN | dmc_is::ATTN_STR => self.cmd_attn(),
             dmc_is::FINI | dmc_is::FINI_STR => self.cmd_finish(),
-            dmc_is::INIT => self.cmd_init(&tokens[1..]),
-            dmc_is::SELECT => self.cmd_select(&tokens[1..]),
-            // dmc_is::WAIT => self.cmd_listen(tokens),
-            // dmc_is::DATA => self.cmd_listen(tokens),
-            // dmc_is::DEND => self.cmd_listen(tokens),
+            // dmc_is::WAIT => self.cmd_wait(),
+            // dmc_is::DATA => self.cmd_data(tokens[1..]),
+            // dmc_is::DEND => self.cmd_dend(),
             _ => return Err("Unrecognized command".to_string()),
         } {
             return Err(format!("Error while parsing '{command}': {err}"));
@@ -57,9 +61,15 @@ impl Parser {
         Ok(())
     }
 
+    fn cmd_quit(&mut self) -> Result<(), String> {
+        self.execute_list.push(Command::Host(vec![HostIS::Quit]));
+        Ok(())
+    }
+
     fn cmd_identify(&mut self) -> Result<(), String> {
         self.execute_list
             .push(Command::Device(vec![DeviceIS::Identify]));
+        // TODO: push IDFY to host
         Ok(())
     }
 

@@ -1,6 +1,6 @@
 # comm-serial
 
-TUI for controlling and communicating with external implementations of the RDIM.
+An experimental TUI App for controlling and communicating with external implementations of the RDIM.
 
 ## Implementation
 

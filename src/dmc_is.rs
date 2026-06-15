@@ -5,16 +5,28 @@
 //!
 
 /// Canonical mnemonics and instructions
+// Host commands
 pub const LISTEN: &[u8] = b"LISTEN";
-pub const STOP: &[u8] = b"STOP";
+pub const STOP: &[u8]   = b"STOP";
+pub const QUIT: &[u8]   = b"QUIT";
+// Communicator commands
+pub const INIT: &[u8]   = b"INIT";
+pub const SELECT: &[u8] = b"SELECT";
+// Device/Backend commands
 pub const IDENTIFY: &[u8] = b"IDFY";
 pub const ATTN: &[u8] = b"ATTN";
 pub const FINI: &[u8] = b"FINI";
-pub const INIT: &[u8] = b"INIT";
-pub const SELECT: &[u8] = b"SELECT";
 // pub const WAIT: &[u8] = b"WAIT";
 // pub const DATA: &[u8] = b"DATA";
 // pub const DEND: &[u8] = b"DEND";
+
+// stop and wait for command
+// Stop,
+// wait for data (start session)
+// WaitData,
+// DeviceIS::Stop => STOP.to_string(),
+// DeviceIS::WaitData => WAIT.to_string(),
+
 
 /// Alternative mnemonics for the command prompt
 pub const IDENTIFY_STR: &[u8] = b"IDENTIFY";
@@ -26,6 +38,8 @@ pub const ATTN_STR: &[u8] = b"ATTENTION";
 pub enum HostIS {
     Listen,
     Stop,
+    Quit,
+    // TODO: Identify,
 }
 // impl HostIS {
 //     pub fn to_string(&self) -> String {
@@ -131,9 +145,3 @@ impl MSG {
 fn bytes_to_string(bytes: &[u8]) -> String {
     String::from_utf8(bytes.into()).unwrap()
 }
-// stop and wait for command
-// Stop,
-// wait for data (start session)
-// WaitData,
-// DeviceIS::Stop => STOP.to_string(),
-// DeviceIS::WaitData => WAIT.to_string(),
