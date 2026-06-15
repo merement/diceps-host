@@ -12,18 +12,18 @@ This application serves as the primary research and evaluation gateway for Dice-
 
 This host application is planned to be an extensible entry point designed to interface with the Dice architecture across diverse execution backends.
 
-                            +----------------------------+    
-                            | Diceps Host Orchestrator   |
-                            | (TUI / CLI Control Center) |
-                            +----------------------------+
-                                          |
-             +----------------------------+----------------------------+
-             | (Serial Link)              | (UNIX Domain Socket)       | (Wireless Layer)
-             v                            v                            v
-    +------------------+         +------------------+         +------------------+
-    |    ESP32-C6      |         |  Local Software  |         |   Networked /    |
-    | Firmware Target  |         |    Simulator     |         | Production Node  |
-    +------------------+         +------------------+         +------------------+
+                          +----------------------------+    
+                          | Diceps Host Orchestrator   |
+                          | (TUI / CLI Control Center) |
+                          +----------------------------+
+                                        |
+             +--------------------------+--------------------------+
+             | (Serial Link)            | (UNIX Domain Socket)     | (Wireless Layer)
+             v                          v                          v
+    +------------------+       +------------------+       +------------------+
+    |    ESP32-C6      |       |  Local Software  |       |   Networked /    |
+    | Firmware Target  |       |    Simulator     |       | Production Node  |
+    +------------------+       +------------------+       +------------------+
     
 ------------------------------
     
