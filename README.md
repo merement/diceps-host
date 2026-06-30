@@ -64,8 +64,6 @@ Because this is a standard Cargo project, getting the orchestrator running local
 
 ## License
 
-Copyright (c) Misha Erementchouk <merement@gmail.com>
-
 This project is licensed under the MIT license ([LICENSE] or <http://opensource.org/licenses/MIT>)
 
 [LICENSE]: ./LICENSE
