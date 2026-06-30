@@ -82,7 +82,6 @@ pub struct Device {
 }
 
 impl Device {
-    // Methods for DeviceInterface
     pub fn new(parameters: &PortParameters) -> Result<Self, Error> {
         if let Ok(port) = serialport::new(&parameters.port, parameters.baudrate)
             .timeout(Duration::from_millis(parameters.timeout)) // Read timeout
@@ -93,66 +92,67 @@ impl Device {
             Err(Error::FailedToOpenPort)
         }
     }
+}
 
-    pub fn clear_input(&mut self) {
-        self.port.clear(ClearBuffer::Input).unwrap();
-    }
-
-    pub fn send(&mut self, command: &[u8]) -> Result<(), Error> {
+impl super::Transport for Device {
+    fn send(&mut self, command: &[u8]) -> Result<(), String> {
         match self.port.write_all(command) {
             Ok(_) => Ok(()),
-            Err(_) => Err(Error::FailedToSendData),
+            Err(err) => Err(err.to_string()),
         }
     }
 
-    pub fn is_incoming(&self) -> Result<bool, Error> {
-        if let Ok(waiting) = self.port.bytes_to_read() {
-            Ok(waiting > 0)
-        } else {
-            Err(Error::FailedToAccessPort)
-        }
-    }
-
-    pub fn receive(&mut self) -> Result<Vec<u8>, Error> {
+    fn receive(&mut self) -> Result<Vec<u8>, String> {
         if let Ok(waiting) = self.port.bytes_to_read() {
             let waiting = waiting as usize;
             let mut data = vec![0; waiting];
             if let Ok(_) = self.port.read_exact(&mut data) {
                 Ok(data)
             } else {
-                Err(Error::FailedToReceiveData)
+                Err(Error::FailedToReceiveData.to_string())
             }
         } else {
-            Err(Error::FailedToAccessPort)
+            Err(Error::FailedToAccessPort.to_string())
         }
     }
 
-    pub fn receive_waiting(&mut self, timeout: u64) -> Result<Vec<u8>, Error> {
+    fn is_incoming(&self) -> Result<bool, String> {
+        if let Ok(waiting) = self.port.bytes_to_read() {
+            Ok(waiting > 0)
+        } else {
+            Err(Error::FailedToAccessPort.to_string())
+        }
+    }
+
+    fn receive_waiting(&mut self, timeout: u64) -> Result<Vec<u8>, String> {
         let last_tick = Instant::now();
         let tick_rate = Duration::from_millis(timeout);
         loop {
             if last_tick.elapsed() >= tick_rate {
-                return Err(Error::Timeout);
+                return Err(Error::Timeout.to_string());
             }
             if let Ok(waiting) = self.port.bytes_to_read() {
-                let waiting = waiting as usize;
-                let mut data = vec![0; waiting];
-                if let Err(_) = self.port.read_exact(&mut data) {
-                    return Err(Error::FailedToReceiveData);
+                if waiting > 0 {
+                    let waiting = waiting as usize;
+                    let mut data = vec![0; waiting];
+                    if let Err(_) = self.port.read_exact(&mut data) {
+                        return Err(Error::FailedToReceiveData.to_string());
+                    }
+                    return Ok(data);
                 }
-                return Ok(data);
             }
             blocking_delay(25);
+        }
+    }
+
+    fn clear_input(&mut self) -> Result<(), String> {
+        match self.port.clear(ClearBuffer::Input) {
+            Ok(_) => Ok(()),
+            Err(err) => Err(err.to_string()),
         }
     }
 }
 
 fn blocking_delay(delay: u64) {
-    let last_tick = Instant::now();
-    let tick_rate = Duration::from_millis(delay);
-    loop {
-        if last_tick.elapsed() >= tick_rate {
-            break;
-        }
-    }
+    std::thread::sleep(Duration::from_millis(delay));
 }

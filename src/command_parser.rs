@@ -27,9 +27,12 @@ impl Parser {
     /// Process command passed in a non-empty string `command`
     pub fn process(&mut self, command: &str) -> Result<&Vec<Command>, String> {
         self.execute_list.clear();
-        let command = command.to_uppercase();
         let tokens: Vec<&str> = command.split_whitespace().collect();
-        if let Err(err) = match tokens[0].as_bytes() {
+        if tokens.is_empty() {
+            return Ok(&self.execute_list);
+        }
+        let first_token_upper = tokens[0].to_uppercase();
+        if let Err(err) = match first_token_upper.as_bytes() {
             // Host
             dmc_is::LISTEN => self.cmd_listen(),
             dmc_is::STOP => self.cmd_stop(),
@@ -91,11 +94,11 @@ impl Parser {
         }
         let mut parameters = PortParameters::new();
         for pair in tokens.chunks(2) {
-            match pair[0].as_bytes() {
-                b"PORT" => {
+            match pair[0].to_uppercase().as_str() {
+                "PORT" => {
                     parameters = parameters.port(pair[1]);
                 }
-                b"BAUDERATE" => {
+                "BAUDERATE" => {
                     let rate = match pair[1].parse() {
                         Ok(rate) => rate,
                         Err(_) => return Err("Invalid baudrate".to_string()),
@@ -103,7 +106,7 @@ impl Parser {
 
                     parameters = parameters.baudrate(rate);
                 }
-                b"TIMEOUT" => {
+                "TIMEOUT" => {
                     let timeout = match pair[1].parse() {
                         Ok(timeout) => timeout,
                         Err(_) => return Err("Invalid timeout".to_string()),
@@ -126,7 +129,7 @@ impl Parser {
         }
         self.execute_list
             .push(Command::Communicator(vec![CommIS::Select(
-                "/tmp/diceps.socket".to_string(),
+                tokens[0].to_string(),
             )]));
         Ok(())
     }

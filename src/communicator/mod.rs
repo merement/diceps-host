@@ -1,11 +1,10 @@
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 // len("DMC53:" + b"000") = 9
 pub const SIGNATURE_LENGTH: usize = 9;
 
-//const MAX_ATTEMPTS: usize = 10;
-
 pub mod serial;
+pub mod mock;
 use serial::PortParameters;
 use serial::{DEFAULT_BAUDRATE, DEFAULT_PORT, DEFAULT_TIMEOUT};
 
@@ -13,16 +12,15 @@ use crate::Message;
 
 use crate::dmc_is;
 use crate::dmc_is::{CommIS, DeviceIS, MSG};
-// /// Origin and the type of error
-// enum ErrorKind {
-//     /// Device-related error (not initialized, not ready ...)
-//     Device,
-//     /// Command-related error (invalid command, invalid arguments ...)
-//     CommandForm,
-//     /// Error due to execution on the terminal device
-//     CommandDevice,
-// }
-//
+
+pub trait Transport: Send {
+    fn send(&mut self, data: &[u8]) -> Result<(), String>;
+    fn receive(&mut self) -> Result<Vec<u8>, String>;
+    fn receive_waiting(&mut self, timeout_ms: u64) -> Result<Vec<u8>, String>;
+    fn is_incoming(&self) -> Result<bool, String>;
+    fn clear_input(&mut self) -> Result<(), String>;
+}
+
 pub enum Channel {
     Serial(PortParameters),
     Socket(String),
@@ -56,10 +54,9 @@ impl CommState {
     }
 }
 
-#[derive(Debug, Default)]
 pub struct Communicator {
     parameters: PortParameters,
-    instance: Option<serial::Device>,
+    instance: Option<Box<dyn Transport>>,
     sync_status: bool,
     id: String,
 }
@@ -96,7 +93,7 @@ impl Communicator {
         // reached if some error
         self.sync_status = false;
         "----"
-    }
+     }
 
     pub fn is_incoming(&self) -> Result<bool, String> {
         match self.instance {
@@ -104,7 +101,7 @@ impl Communicator {
                 Ok(is_incoming) => Ok(is_incoming),
                 Err(err) => Err(err.to_string()),
             },
-            None => Err(serial::Error::PortNotInitialized.to_string()),
+            None => Err("Port/Channel is not initialized".to_string()),
         }
     }
 
@@ -114,7 +111,7 @@ impl Communicator {
                 Ok(data) => Ok(Message::from_rx(String::from_utf8(data).unwrap())),
                 Err(err) => Err(err.to_string()),
             },
-            None => Err(serial::Error::PortNotInitialized.to_string()),
+            None => Err("Port/Channel is not initialized".to_string()),
         }
     }
 
@@ -124,7 +121,7 @@ impl Communicator {
                 Ok(_) => Ok(()),
                 Err(err) => Err(err.to_string()),
             },
-            None => Err(serial::Error::PortNotInitialized.to_string()),
+            None => Err("Port/Channel is not initialized".to_string()),
         }
     }
 
@@ -132,7 +129,6 @@ impl Communicator {
         match instruction {
             CommIS::Init(port_parameters) => self.process_init(port_parameters),
             CommIS::Select(channel) => self.process_select(channel),
-            //_ => Err(serial::Error::InvalidCommand.to_string()),
         }
     }
 
@@ -140,13 +136,15 @@ impl Communicator {
         self.parameters = port.to_owned();
 
         if let Ok(instance) = serial::Device::new(&self.parameters) {
-            self.instance = Some(instance);
+            self.instance = Some(Box::new(instance));
             let mut msg = Message::new();
             msg.tx = format!(
                 "INIT PORT {} BAUDRATE {} TIMEOUT {}",
                 &self.parameters.port, self.parameters.baudrate, self.parameters.timeout
             );
             msg.log = "Device initialized".to_string();
+            self.id = self.parameters.port.clone();
+            self.sync_status = false;
             Ok(msg)
         } else {
             self.instance = None;
@@ -154,8 +152,19 @@ impl Communicator {
         }
     }
 
-    pub fn process_select(&mut self, _: &str) -> Result<Message, String> {
-        todo!()
+    pub fn process_select(&mut self, channel: &str) -> Result<Message, String> {
+        let channel_upper = channel.to_uppercase();
+        if channel_upper == "MOCK" || channel_upper == "MOK" {
+            self.instance = Some(Box::new(mock::MockTransport::new()));
+            self.id = "MOCK".to_string();
+            self.sync_status = false;
+            let mut msg = Message::new();
+            msg.tx = format!("SELECT {}", channel);
+            msg.log = "Mock device initialized".to_string();
+            Ok(msg)
+        } else {
+            Err(format!("Unsupported channel: {}", channel))
+        }
     }
 
     pub fn execute_pass(&mut self, instruction: &DeviceIS) -> Result<Vec<Message>, String> {
@@ -163,16 +172,13 @@ impl Communicator {
             DeviceIS::Attention => self.process_attn(),
             DeviceIS::Identify => self.process_identify(),
             DeviceIS::Finish => self.process_finish(),
-            // DeviceIS::Data(_) => {}
-            // DeviceIS::DataEnd => {}
-            //_ => Err(serial::Error::InvalidCommand.to_string()),
         }
     }
 
     fn process_attn(&mut self) -> Result<Vec<Message>, String> {
         if self.instance.is_none() {
             self.sync_status = false;
-            return Err(serial::Error::PortNotInitialized.to_string());
+            return Err("Port/Channel is not initialized".to_string());
         }
         if self.sync_status {
             return self.confirm_attn();
@@ -180,7 +186,7 @@ impl Communicator {
 
         let mut messages = Vec::<Message>::new();
         let instance = self.instance.as_mut().unwrap();
-        instance.clear_input();
+        let _ = instance.clear_input();
 
         let cmd_str = DeviceIS::Attention;
         messages.push(Message::from_log(CommState::StartAttention.to_string()));
@@ -241,7 +247,6 @@ impl Communicator {
                 Err(format!("At finalizing commitment {}", err.to_string()))
             }
             Ok(data) => {
-                // TODO: Confirm receiving MSG::Ready
                 self.sync_status = true;
                 messages.push(Message {
                     tx: "".to_string(),
@@ -256,7 +261,7 @@ impl Communicator {
 
     fn process_identify(&mut self) -> Result<Vec<Message>, String> {
         if self.instance.is_none() {
-            return Err(serial::Error::PortNotInitialized.to_string());
+            return Err("Port/Channel is not initialized".to_string());
         }
         let mut messages = Vec::<Message>::new();
         let cmd_str = DeviceIS::Identify;
@@ -288,7 +293,7 @@ impl Communicator {
 
     fn process_finish(&mut self) -> Result<Vec<Message>, String> {
         if self.instance.is_none() {
-            return Err(serial::Error::PortNotInitialized.to_string());
+            return Err("Port/Channel is not initialized".to_string());
         }
         let mut messages = Vec::<Message>::new();
         let cmd_str = DeviceIS::Finish;
@@ -315,11 +320,61 @@ impl Communicator {
 }
 
 fn blocking_delay(delay: u64) {
-    let last_tick = Instant::now();
-    let tick_rate = Duration::from_millis(delay);
-    loop {
-        if last_tick.elapsed() >= tick_rate {
-            break;
-        }
+    std::thread::sleep(Duration::from_millis(delay));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_mock_transport_handshake() {
+        let mut comm = Communicator::new();
+        // Select the mock transport
+        let res = comm.process_select("MOCK");
+        assert!(res.is_ok());
+        assert_eq!(comm.get_id(), "MOCK");
+
+        // Test Attention Handshake (process_attn)
+        let attn_res = comm.process_attn();
+        assert!(attn_res.is_ok());
+        let messages = attn_res.unwrap();
+        
+        // We expect:
+        // 1. CommState::StartAttention (log)
+        // 2. Attention.to_string() (tx)
+        // 3. "Collecting undelivered remnants" (log)
+        // 4. "offline_simulated_remnants_END" (rx)
+        // 5. "Valid termination received" (log)
+        // 6. MSG::Ready (tx) + CommState::ConfirmAttention (log)
+        // 7. MSG::Ready rx + CommState::FinalizeAttention (log)
+        
+        assert_eq!(messages[0].log, "Attention handshake initiated");
+        assert_eq!(messages[1].tx, "ATTN");
+        assert_eq!(messages[2].log, "Collecting undelivered remnants");
+        assert_eq!(messages[3].log, "Valid termination received");
+        assert_eq!(messages[4].rx, "offline_simulated_remnants_END");
+        assert_eq!(messages[5].tx, "RDY");
+        assert_eq!(messages[5].log, "Confirm commitment");
+        assert_eq!(messages[6].rx, "RDY");
+        assert_eq!(messages[6].log, "Finalizing attention handshake");
+
+        // Verify status
+        assert_eq!(comm.get_device_status(), "ATTN");
+
+        // Test Identify Handshake (process_identify)
+        let idfy_res = comm.process_identify();
+        assert!(idfy_res.is_ok());
+        let idfy_msgs = idfy_res.unwrap();
+        assert_eq!(idfy_msgs[0].tx, "IDFY");
+        assert_eq!(idfy_msgs[1].rx, "DMC53:MOK");
+
+        // Test Finish Handshake (process_finish)
+        let fini_res = comm.process_finish();
+        assert!(fini_res.is_ok());
+        let fini_msgs = fini_res.unwrap();
+        assert_eq!(fini_msgs[0].tx, "FINI");
+        assert_eq!(fini_msgs[1].log, "Finished session confirmed");
+        assert_eq!(fini_msgs[2].rx, "BYE");
     }
 }
