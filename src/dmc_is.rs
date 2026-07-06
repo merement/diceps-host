@@ -27,6 +27,7 @@ pub const FINI: &[u8] = b"FINI";
 // DeviceIS::Stop => STOP.to_string(),
 // DeviceIS::WaitData => WAIT.to_string(),
 
+// TODO: Check the attention flow!
 
 /// Alternative mnemonics for the command prompt
 pub const IDENTIFY_STR: &[u8] = b"IDENTIFY";
